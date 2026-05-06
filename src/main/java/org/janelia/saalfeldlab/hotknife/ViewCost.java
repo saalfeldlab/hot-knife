@@ -43,7 +43,10 @@ import org.janelia.saalfeldlab.hotknife.util.Show;
 import org.janelia.saalfeldlab.hotknife.util.Transform;
 import org.janelia.saalfeldlab.n5.N5FSReader;
 import org.janelia.saalfeldlab.n5.N5Reader;
+import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
+import org.janelia.saalfeldlab.n5.universe.N5Factory;
+import org.janelia.saalfeldlab.n5.universe.N5Factory.StorageFormat;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
 import org.kohsuke.args4j.Option;
@@ -117,7 +120,8 @@ public class ViewCost {
 
 		new ImageJ();
 
-		final N5Reader n5 = new N5FSReader(options.getN5Path());
+		//final N5Reader n5 = new N5FSReader(options.getN5Path());
+		final N5Reader n5 = new N5Factory().openWriter( StorageFormat.N5, options.getN5Path() );
 
 		Bdv bdv = null;
 
