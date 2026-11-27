@@ -19,8 +19,6 @@ package org.janelia.saalfeldlab.hotknife;
 import java.io.IOException;
 import java.io.Serializable;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -28,9 +26,7 @@ import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.JavaRDD;
 import org.apache.spark.api.java.JavaSparkContext;
 import org.janelia.saalfeldlab.hotknife.surface.CostPyramid;
-import org.janelia.saalfeldlab.hotknife.surface.DagmarCost;
 import org.janelia.saalfeldlab.hotknife.surface.ResinCost;
-import org.janelia.saalfeldlab.hotknife.surface.PreFilter;
 import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.GzipCompression;
@@ -40,31 +36,19 @@ import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
 import org.janelia.saalfeldlab.n5.spark.downsample.N5DownsamplerSpark;
-import org.janelia.saalfeldlab.n5.spark.supplier.N5WriterSupplier;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
 import org.kohsuke.args4j.Option;
 
-import ij.process.ByteProcessor;
 import net.imglib2.Cursor;
 import net.imglib2.FinalInterval;
 import net.imglib2.Interval;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
-import net.imglib2.algorithm.gauss3.Gauss3;
-import net.imglib2.converter.Converters;
 import net.imglib2.img.Img;
-import net.imglib2.img.array.ArrayImg;
 import net.imglib2.img.array.ArrayImgs;
-import net.imglib2.img.basictypeaccess.array.ByteArray;
-import net.imglib2.img.display.imagej.ImageJFunctions;
-import net.imglib2.multithreading.SimpleMultiThreading;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.FloatType;
-import net.imglib2.util.Intervals;
-import net.imglib2.util.Util;
-import net.imglib2.view.SubsampleIntervalView;
 import net.imglib2.view.Views;
 
 /**
@@ -77,13 +61,6 @@ import net.imglib2.view.Views;
  * @author Stephan Saalfeld &lt;saalfelds@janelia.hhmi.org&gt;
  */
 public class SparkComputeCost {
-
-	final static public String ownerFormat = "%s/owner/%s";
-	final static public String stackListFormat = ownerFormat + "/stacks";
-	final static public String stackFormat = ownerFormat + "/project/%s/stack/%s";
-	final static public String stackBoundsFormat = stackFormat  + "/bounds";
-	final static public String boundingBoxFormat = stackFormat + "/z/%d/box/%d,%d,%d,%d,%f";
-	final static public String renderParametersFormat = boundingBoxFormat + "/render-parameters";
 
 	@SuppressWarnings("serial")
 	public static class Options extends AbstractOptions implements Serializable {
@@ -395,7 +372,7 @@ public class SparkComputeCost {
 			float maxSlope,
 			float minSlope,
 			int startThresh,
-			int kernelSize) throws Exception {
+			int kernelSize) {
 		System.out.println("Processing grid coord: " + gridCoord[0] + " " + gridCoord[1] + " costAxis: " + axisMode);
 
 		RandomAccessibleInterval<UnsignedByteType> cost;
@@ -471,7 +448,7 @@ public class SparkComputeCost {
 			float maxSlope,
 			float minSlope,
 			int startThresh,
-			int kernelSize) throws Exception {
+			int kernelSize) {
 
 		final N5Reader n5 = new N5FSReader(n5Path);
 
@@ -525,7 +502,7 @@ public class SparkComputeCost {
 			float maxSlope,
 			float minSlope,
 			int startThresh,
-			int kernelSize) throws Exception {
+			int kernelSize) {
 
 		// only the slices inside of the volume
 		final long maxZ = Math.min(zcorrInterval.dimension(2), (zcorrSize[2] - gridCoord[1] * zcorrInterval.dimension(2)));
@@ -560,7 +537,7 @@ public class SparkComputeCost {
 				new long[]{stopX, stopY, stopZ});
 	}
 
-	public static final void main(final String... args) throws IOException, InterruptedException, ExecutionException {
+	public static final void main(final String... args) throws IOException {
 
 		final Options options = new Options(args);
 
