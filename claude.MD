@@ -287,10 +287,11 @@ Hot-knife is an Apache Spark-based pipeline for processing large-scale 3D electr
 - **Show**: Visualization utilities for BigDataViewer
 - **N5Util**: N5 factory helpers
 
-### `/cost/`
-- **DagmarCost**: Cost function computation
-- **CostUtils**: Cost function utilities
-- **PreFilter**: Preprocessing filters
+### `/surface/`
+- **CostFunction**: Cost of one tile of raw data, low at the surface; implemented by **GradientCost** (multi-SEM) and **ResinCost** (FIB-SEM, wraps **DagmarCost** and **PreFilter**)
+- **CostPyramid**: Spark driver that computes and downsamples the cost of a CostFunction
+- **SurfaceFit**: Graph-cut surface fit; implemented by **SingleSurfaceFit** and **MultiSurfaceFit**
+- **ViewCost**: Shows the stages of a GradientCost for one tile
 
 ### `/ops/`
 - Image processing operators: CLLCN (contrast normalization), Gauss, gradients
