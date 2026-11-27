@@ -16,7 +16,7 @@ import net.imglib2.view.Views;
  * Cost from the derivative of the raw data along the surface normal: low where the intensity drops from one layer
  * to the next (bright-to-dark only). Used for multi-SEM, where material is bright after inversion and the surface
  * is the last layer with material.
- *
+ * <p>
  * The last layer has no derivative but a constant cost, which is where the surface ends up if there is no edge.
  * Columns with a masked voxel have the same cost everywhere, which is how the surface fit recognizes columns
  * without data.

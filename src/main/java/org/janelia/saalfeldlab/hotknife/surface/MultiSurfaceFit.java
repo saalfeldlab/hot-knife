@@ -22,7 +22,7 @@ import net.imglib2.view.Views;
  * Fits the two surfaces of a slab, "min" and "max". From scratch, they are found together and cannot get closer
  * than a minimum or farther apart than a maximum distance. For the refinement, the cost is flattened by stretching
  * it between the two prior surfaces, and each surface is refined independently.
- *
+ * <p>
  * Two is not a parameter because of the refinement; the fit from scratch works for any number of surfaces.
  */
 public class MultiSurfaceFit extends AbstractSurfaceFit {
@@ -152,7 +152,7 @@ public class MultiSurfaceFit extends AbstractSurfaceFit {
 
 		assert (cost.numDimensions() == 3) : "number of dimensions = 3 required.";
 
-		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<T>();
+		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<>();
 
 		for (int i = 0; i < numSurfaces; ++i)
 			ZSurface_detector.Create_Surface_Graph(Views.zeroMin(cost), maxDz);

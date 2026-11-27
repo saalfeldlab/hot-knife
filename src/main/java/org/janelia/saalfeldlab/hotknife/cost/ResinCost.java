@@ -22,7 +22,7 @@ import net.imglib2.view.Views;
 /**
  * Cost from {@link DagmarCost}, which detects the resin on both sides of a FIB-SEM slab. It works on 2D images,
  * so the tile is processed as slices along dimension 1, each spanning dimension 0 and the surface normal.
- *
+ * <p>
  * The cost is computed at full resolution in dimension 0 and then subsampled, and for every steps[1]-th slice;
  * steps[2] has to be 1. Raw intensity 0 means no data, the mask is ignored.
  */
@@ -131,7 +131,7 @@ public class ResinCost implements CostFunction {
 		if (interval != null) {
 			// not completely empty (otherwise just stays black)
 
-			// run on the cut out area where there are actual images (influences cost function!)
+			// run on the cut-out area where there are actual images (influences cost function!)
 			RandomAccessibleInterval<FloatType> costSliceFullResRaw =
 					costFn.computeResin(Views.interval(sliceCopy, interval), true, false, executorService);
 

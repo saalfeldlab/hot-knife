@@ -16,7 +16,6 @@ public final class HeightField {
 	public final double avg;
 
 	public HeightField(final RandomAccessibleInterval<FloatType> heights, final double avg) {
-
 		this.heights = heights;
 		this.avg = avg;
 	}
@@ -25,7 +24,6 @@ public final class HeightField {
 	 * @param dataset float32 height field with the attribute "avg"
 	 */
 	public static HeightField open(final N5Reader n5, final String dataset) {
-
 		return new HeightField(N5Utils.open(n5, dataset), n5.getAttribute(dataset, "avg", double.class));
 	}
 }

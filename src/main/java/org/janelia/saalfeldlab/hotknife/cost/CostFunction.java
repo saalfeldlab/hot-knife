@@ -7,7 +7,7 @@ import net.imglib2.type.numeric.integer.UnsignedByteType;
 
 /**
  * Turns raw data into the cost volume in which a surface is found as the minimum-cost height field.
- *
+ * <p>
  * Implementations work on one tile at a time and know nothing about containers, axis order or Spark; the caller
  * permutes the data such that the surface normal is dimension 2.
  */

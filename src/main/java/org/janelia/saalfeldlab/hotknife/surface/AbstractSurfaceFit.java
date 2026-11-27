@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import net.imglib2.view.composite.Composite;
 import org.janelia.saalfeldlab.hotknife.InpaintMasked;
 import org.janelia.saalfeldlab.hotknife.util.Transform;
 import org.janelia.saalfeldlab.hotknife.util.Util;
@@ -35,16 +36,14 @@ import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Intervals;
 import net.imglib2.util.RealSum;
 import net.imglib2.view.Views;
-import net.imglib2.view.composite.GenericComposite;
 
 /**
  * What all surface fits have in common: masking and inpainting of columns without data, the graph cut, and the
  * refinement, which flattens the cost with the prior surfaces and cuts a thin band around each of them.
- *
+ * <p>
  * Subclasses decide how to fit from scratch and how the prior surfaces flatten the cost.
  */
 public abstract class AbstractSurfaceFit implements SurfaceFit {
-
 	/* the band around a prior surface has room for this many maximum steps, in both directions */
 	private static final int PADDING_STEPS = 2;
 
@@ -53,10 +52,9 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 
 	/**
 	 * @param minPadding minimum of half the depth of the band around a prior surface, in pixels of cost
-	 * @param outOfBoundsCost cost outside of the volume, null to repeat the border
+	 * @param outOfBoundsCost cost outside the volume, null to repeat the border
 	 */
 	protected AbstractSurfaceFit(final int minPadding, final Integer outOfBoundsCost) {
-
 		this.minPadding = minPadding;
 		this.outOfBoundsCost = outOfBoundsCost;
 	}
@@ -132,10 +130,10 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 		final T reference = net.imglib2.util.Util.getTypeFromInterval(cost).createVariable();
 		final ArrayCursor<UnsignedByteType> maskCursor = mask.cursor();
 		final long depth = cost.dimension(2);
-		final Cursor<? extends GenericComposite<T>> costCursor = Views.flatIterable(Views.collapse(cost)).cursor();
+		final Cursor<Composite<T>> costCursor = Views.flatIterable(Views.collapse(cost)).cursor();
 		while (maskCursor.hasNext()) {
 			final UnsignedByteType maskValue = maskCursor.next();
-			final GenericComposite<T> costValue = costCursor.next();
+			final Composite<T> costValue = costCursor.next();
 			reference.set(costValue.get(0));
 			for (long z = 1; z < depth; ++z) {
 				if (!reference.valueEquals(costValue.get(z))) {
@@ -237,7 +235,7 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 
 	/**
 	 * Extract a single surface.
-	 *
+	 * <p>
 	 * Stolen from https://github.com/JaneliaSciComp/SurfaceFit/blob/master/src/main/java/net/preibisch/surface/Test.java
 	 *
 	 * @param maxDz max delta z, default = 1, constraint on the surface altitude change from one pixel to another
@@ -247,16 +245,19 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 			final RandomAccessibleInterval<T> cost,
 			final int maxDz) {
 
-		assert (cost.numDimensions() == 3) : "number of dimensions = 3 required.";
+		if (cost.numDimensions() != 3) {
+			throw new AssertionError("number of dimensions = 3 required.");
+		}
 
-		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<T>();
+		final MinCostZSurface<T> zSurface = new MinCostZSurface<>();
+		boolean succeeded = zSurface.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
+		succeeded &= zSurface.Process();
 
-		ZSurface_detector.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
+		if (!succeeded) {
+			throw new IllegalStateException("Surface extraction did not succeed");
+		}
 
-		ZSurface_detector.Process();
-
-		final Img<IntType> heightField = ZSurface_detector.get_Altitude_MapInt(1);
-
+		final Img<IntType> heightField = zSurface.get_Altitude_MapInt(1);
 		return Views.translate(heightField, cost.min(0), cost.min(1));
 	}
 

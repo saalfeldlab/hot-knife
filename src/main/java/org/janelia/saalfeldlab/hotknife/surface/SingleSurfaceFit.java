@@ -28,7 +28,6 @@ public class SingleSurfaceFit extends AbstractSurfaceFit {
 	 * @param outOfBoundsCost see {@link AbstractSurfaceFit#AbstractSurfaceFit}
 	 */
 	public SingleSurfaceFit(final String name, final int minPadding, final Integer outOfBoundsCost) {
-
 		super(minPadding, outOfBoundsCost);
 		this.name = name;
 	}
