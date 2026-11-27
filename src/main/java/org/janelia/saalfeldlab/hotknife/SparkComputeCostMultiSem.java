@@ -55,7 +55,7 @@ import net.imglib2.util.ValuePair;
 public class SparkComputeCostMultiSem {
 
 	@SuppressWarnings("DefaultAnnotationParam")
-    public static class Options extends AbstractOptions implements Serializable {
+	public static class Options extends AbstractOptions implements Serializable {
 
 		@Option(name = "--inputN5Path", required = true, usage = "input N5 path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
 		private String n5Path = null;
@@ -91,7 +91,7 @@ public class SparkComputeCostMultiSem {
 		private int[][] costSteps;
 
 		@Option(name = "--bottomLayerCost", usage = "value to use for bottom cost layer (default: 250)")
-		private Integer bottomLayerCost = 250;
+		private int bottomLayerCost = 250;
 
 		@Option(name = "--median", usage = "uses median (r=3 in z) before cost computation")
 		private boolean median = false;
@@ -189,40 +189,39 @@ public class SparkComputeCostMultiSem {
 		logMessage("computeCost: exit");
 	}
 
-    private static void computeSurfaceFit(final JavaSparkContext sparkContext,
-                                          final Options options)
-            throws IOException {
+	private static void computeSurfaceFit(
+			final JavaSparkContext sparkContext,
+			final Options options) throws IOException {
 
-        logMessage("computeSurfaceFit: entry, n5Path=" + options.outputN5Path +
-                   ", outGroup=" + options.surfaceN5Output);
+		logMessage("computeSurfaceFit: entry, n5Path=" + options.outputN5Path + ", outGroup=" + options.surfaceN5Output);
 
-        // multi-sem: no need to permute, thin band, nothing to find outside of the volume
-        final SparkSurfaceFit sparkSurfaceFit = new SparkSurfaceFit(options.outputN5Path,
-                                                                    options.outputN5Path,
-                                                                    options.costDatasetName,
-                                                                    options.surfaceN5Output,
-                                                                    options.surfaceFirstScale,
-                                                                    options.surfaceLastScale,
-                                                                    options.surfaceMaxDeltaZ,
-                                                                    options.surfaceInitMaxDeltaZ,
-                                                                    options.finalMaxDeltaZ,
-                                                                    2,
-                                                                    new SingleSurfaceFit("max", 5, 255));
-        sparkSurfaceFit.callWithSparkContext(sparkContext,
-                                             options.getSurfaceBlockSize());
+		// multi-sem: no need to permute, thin band, nothing to find outside of the volume
+		final SparkSurfaceFit sparkSurfaceFit = new SparkSurfaceFit(
+				options.outputN5Path,
+				options.outputN5Path,
+				options.costDatasetName,
+				options.surfaceN5Output,
+				options.surfaceFirstScale,
+				options.surfaceLastScale,
+				options.surfaceMaxDeltaZ,
+				options.surfaceInitMaxDeltaZ,
+				options.finalMaxDeltaZ,
+				2,
+				new SingleSurfaceFit("max", 5, 255));
+		sparkSurfaceFit.callWithSparkContext(sparkContext, options.getSurfaceBlockSize());
 
-        // everything that flattens does so between two surfaces, the other one is the first layer of the volume
-        // (blocks that do not exist are 0)
-        try (final N5Writer n5 = N5Util.createN5Writer(options.outputN5Path)) {
-            for (int s = options.surfaceLastScale; s <= options.surfaceFirstScale; ++s) {
-                final String group = options.surfaceN5Output + "/s" + s;
-                n5.createDataset(group + "/min", n5.getDatasetAttributes(group + "/max"));
-                n5.setAttribute(group + "/min", "avg", 0.0);
-            }
-        }
+		// everything that flattens does so between two surfaces, the other one is the first layer of the volume
+		// (blocks that do not exist are 0)
+		try (final N5Writer n5 = N5Util.createN5Writer(options.outputN5Path)) {
+			for (int s = options.surfaceLastScale; s <= options.surfaceFirstScale; ++s) {
+				final String group = options.surfaceN5Output + "/s" + s;
+				n5.createDataset(group + "/min", n5.getDatasetAttributes(group + "/max"));
+				n5.setAttribute(group + "/min", "avg", 0.0);
+			}
+		}
 
-        logMessage("computeSurfaceFit: exit");
-    }
+		logMessage("computeSurfaceFit: exit");
+	}
 
 	private static GradientCost costFunction(final Options options) {
 		return new GradientCost(options.median, options.smoothCost, options.bottomLayerCost);
