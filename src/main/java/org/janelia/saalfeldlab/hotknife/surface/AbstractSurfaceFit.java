@@ -130,7 +130,7 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 		final T reference = net.imglib2.util.Util.getTypeFromInterval(cost).createVariable();
 		final ArrayCursor<UnsignedByteType> maskCursor = mask.cursor();
 		final long depth = cost.dimension(2);
-		final Cursor<Composite<T>> costCursor = Views.flatIterable(Views.collapse(cost)).cursor();
+		final Cursor<? extends Composite<T>> costCursor = Views.flatIterable(Views.collapse(cost)).cursor();
 		while (maskCursor.hasNext()) {
 			final UnsignedByteType maskValue = maskCursor.next();
 			final Composite<T> costValue = costCursor.next();
