@@ -100,9 +100,7 @@ ARGV="\
 --surfaceFirstScale=8
 --surfaceLastScale=1 \
 --surfaceMaxDeltaZ=0.2 \
---surfaceInitMaxDeltaZ=0.2 \
---surfaceMinDistance=15 \
---surfaceMaxDistance=30"
+--surfaceInitMaxDeltaZ=0.2"
 
 # 6,6,1 params:
 

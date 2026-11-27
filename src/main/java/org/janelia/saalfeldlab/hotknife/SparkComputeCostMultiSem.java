@@ -119,9 +119,6 @@ public class SparkComputeCostMultiSem {
 		//@Option(name = "--outOfBoundsValue", usage = "value to use for out-of-bounds pixels (if not given, estimate from data)")
 		//private Integer outOfBoundsValue = null;
 
-		@Option(name = "--topLayerCost", usage = "ignored, there is no top cost layer anymore")
-		private Integer topLayerCost = 105;
-
 		@Option(name = "--bottomLayerCost", usage = "value to use for bottom cost layer (default: 250)")
 		private Integer bottomLayerCost = 250;
 
@@ -148,12 +145,6 @@ public class SparkComputeCostMultiSem {
 
 		@Option(name = "--finalMaxDeltaZ", usage = "maximum slope of the surface in original pixels in the last scale level (s1 usually), e.g. 0.25")
 		private double finalMaxDeltaZ = 0.25;
-
-		@Option(name = "--surfaceMinDistance", usage = "ignored, only one surface is fit")
-		private double surfaceMinDistance = 15;
-
-		@Option(name = "--surfaceMaxDistance", usage = "ignored, only one surface is fit")
-		private double surfaceMaxDistance = 30;
 
 		@Option(name = "--surfaceBlockSize", usage = "surface block size in pixels, e.g. 128,128")
 		private String surfaceBlockSizeString = "128,128";
@@ -196,11 +187,6 @@ public class SparkComputeCostMultiSem {
 		public int[] getCostSteps(final int index) {
 			return costSteps[index];
 		}
-
-        /** @return surfaceMaxDistance if surfaceMaxDistance >= 0 else inputDatasetDimensions[2] + surfaceMaxDistance */
-        public double getSurfaceMaxDeltaZ(final long[] inputDatasetDimensions) {
-            return surfaceMaxDistance > 0 ? surfaceMaxDistance : inputDatasetDimensions[2] + surfaceMaxDistance;
-        }
 	}
 
 	private static void computeCost(
