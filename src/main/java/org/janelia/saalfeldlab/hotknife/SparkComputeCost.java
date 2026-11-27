@@ -68,7 +68,11 @@ import net.imglib2.view.SubsampleIntervalView;
 import net.imglib2.view.Views;
 
 /**
- * Export a render stack to N5.
+ * Computes the cost pyramid for the two surfaces of a FIB-SEM slab with a {@link ResinCost} and, if
+ * {@code --surfaceN5Output} is given, fits both surfaces to it with {@link SparkSurfaceFit}.
+ * <p>
+ * The surface normal is y. The first {@code --costSteps} subsamples the raw data, each further one downsamples
+ * the previous scale level. The levels are written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
  *
  * @author Stephan Saalfeld &lt;saalfelds@janelia.hhmi.org&gt;
  */

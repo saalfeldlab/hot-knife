@@ -18,6 +18,10 @@ import org.kohsuke.args4j.Option;
 
 import static org.janelia.saalfeldlab.hotknife.util.Util.logMessage;
 
+/**
+ * Runs {@link SparkComputeCostMultiSem} for a list of multi-SEM slabs in one Spark context, with the same fixed
+ * parameters for every slab. The datasets of a slab follow from its raw name, see {@link RawStack}.
+ */
 public class SparkComputeCostMultiSemBatch
 {
 

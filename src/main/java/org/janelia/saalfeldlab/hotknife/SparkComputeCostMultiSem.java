@@ -74,7 +74,16 @@ import net.imglib2.view.SubsampleIntervalView;
 import net.imglib2.view.Views;
 
 /**
- * Export a render stack to N5.
+ * Computes the cost pyramid for the surface of a multi-SEM slab with a {@link GradientCost} and, if
+ * {@code --surfaceN5Output} is given, fits the surface to it with {@link SparkSurfaceFit}.
+ * <p>
+ * The surface normal is z. The first {@code --costSteps} subsamples the raw data, each further one downsamples
+ * the previous scale level. The levels are written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
+ * <p>
+ * Only the surface "max" is fitted. Because everything that flattens does so between two surfaces, an empty
+ * dataset "min" is written next to it, which reads as the first layer of the volume.
+ * <p>
+ * {@code --debugMode} writes nothing and shows the cost of one tile instead, see {@link ViewCost}.
  *
  * @author Stephan Saalfeld &lt;saalfelds@janelia.hhmi.org&gt;
  */
