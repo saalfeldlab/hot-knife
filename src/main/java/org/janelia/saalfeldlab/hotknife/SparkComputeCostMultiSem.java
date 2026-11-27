@@ -275,9 +275,13 @@ public class SparkComputeCostMultiSem {
 		sc.close();
 	}
 
-	public static void computeCostAndSurfaceFit(final Options options,
-												final JavaSparkContext sc)
-			throws IOException {
+	/**
+	 * Computes the cost unless its first scale level exists already, then fits the surface if
+	 * {@code --surfaceN5Output} is given.
+	 */
+	public static void computeCostAndSurfaceFit(
+			final Options options,
+			final JavaSparkContext sc) throws IOException {
 
 		try (final N5Reader n5 = new N5Path(options.outputN5Path).openReader()) {
 
@@ -289,17 +293,10 @@ public class SparkComputeCostMultiSem {
 				computeCost(sc, options);
 			}
 
-			if (options.surfaceN5Output != null) {
-
-				if (n5.exists(options.surfaceN5Output)) {
-					logMessage("computeCostAndSurfaceFit: outputN5Path " + options.outputN5Path +
-							   " surfaceN5Output " + options.surfaceN5Output + " already exists, skipping surface fitting");
-				} else {
-					computeSurfaceFit(sc, options);
-				}
-
-			}
 		}
+
+		if (options.surfaceN5Output != null)
+			computeSurfaceFit(sc, options);
 	}
 
 	private static void logMessage(final String message) {
