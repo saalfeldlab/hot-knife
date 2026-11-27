@@ -391,7 +391,7 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 						  options.minSlope, options.startThresh, options.kernelSize);
 					*/
 				} catch (Exception e) {
-				    e.printStackTrace(); // TODO: is there a reason we are swallowing exceptions?
+					throw new RuntimeException("failed to compute cost for grid coord " + gridCoord[0] + ", " + gridCoord[1], e);
 				}
 				
 			});
