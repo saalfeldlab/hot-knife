@@ -160,7 +160,11 @@ public class SparkComputeCost {
 				costSteps = new int[costStepsStrings.length][3];
 
 				for (int i = 0; i < costStepsStrings.length; i++) {
-					parseCSIntArray(costStepsStrings[i], costSteps[i]);
+					if (!parseCSIntArray(costStepsStrings[i], costSteps[i]))
+						throw new CmdLineException(
+								parser,
+								"--costSteps must be three comma-separated integers, e.g. 6,1,6, not '" + costStepsStrings[i] + "'",
+								null);
 				}
 
 				parsedSuccessfully = true;
