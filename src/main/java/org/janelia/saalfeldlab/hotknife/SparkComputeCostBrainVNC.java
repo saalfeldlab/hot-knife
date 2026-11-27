@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutionException;
 import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.JavaRDD;
 import org.apache.spark.api.java.JavaSparkContext;
+import org.janelia.saalfeldlab.hotknife.surface.MultiSurfaceFit;
 import org.janelia.saalfeldlab.hotknife.surface.ResinCost;
 import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
 import org.janelia.saalfeldlab.hotknife.util.Show;
@@ -428,17 +429,14 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 					costN5Path,
 					costN5Path,
 					costN5Dataset,
-					null, // only needed for visualization
 					surfaceN5Output,
 					surfaceFirstScale,
 					surfaceLastScale,
 					surfaceMaxDeltaZ,
 					surfaceInitMaxDeltaZ,
 					surfaceMaxDeltaZ, // finaldeltaZ
-					surfaceMinDistance,
-					surfaceMaxDistance,
-					false, // need to permute with FIB-SEM
-					false);
+					1, // the surface normal is y, as for FIB-SEM
+					new MultiSurfaceFit(surfaceMinDistance, surfaceMaxDistance, 15, null));
 			sparkSurfaceFit.callWithSparkContext(sparkContext);
 		}
 
