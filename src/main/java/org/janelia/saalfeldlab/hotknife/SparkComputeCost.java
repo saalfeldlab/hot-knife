@@ -26,6 +26,7 @@ import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.JavaRDD;
 import org.apache.spark.api.java.JavaSparkContext;
 import org.janelia.saalfeldlab.hotknife.surface.CostPyramid;
+import org.janelia.saalfeldlab.hotknife.surface.MultiSurfaceFit;
 import org.janelia.saalfeldlab.hotknife.surface.ResinCost;
 import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
 import org.janelia.saalfeldlab.n5.DataType;
@@ -337,20 +338,19 @@ public class SparkComputeCost {
 			final Options options) throws IOException {
 
 		if (options.surfaceN5Output != null) {
-			SparkSurfaceFit sparkSurfaceFit = new SparkSurfaceFit(options.outputN5Path,
-																  options.outputN5Path,
-																  options.costDatasetName,
-																  options.inputDatasetName,
-																  options.surfaceN5Output,
-																  options.surfaceFirstScale,
-																  options.surfaceLastScale,
-																  options.surfaceMaxDeltaZ,
-																  options.surfaceInitMaxDeltaZ,
-																  options.surfaceMaxDeltaZ, // finaldeltaZ
-																  options.surfaceMinDistance,
-																  options.surfaceMaxDistance,
-																  false, // need to permute with FIB-SEM
-																  false);
+			// FIB-SEM: the surface normal is y, wide band, the border of the cost is repeated outside of the volume
+			final SparkSurfaceFit sparkSurfaceFit = new SparkSurfaceFit(
+					options.outputN5Path,
+					options.outputN5Path,
+					options.costDatasetName,
+					options.surfaceN5Output,
+					options.surfaceFirstScale,
+					options.surfaceLastScale,
+					options.surfaceMaxDeltaZ,
+					options.surfaceInitMaxDeltaZ,
+					options.surfaceMaxDeltaZ, // finalMaxDeltaZ
+					1,
+					new MultiSurfaceFit(options.surfaceMinDistance, options.surfaceMaxDistance, 15, null));
 			sparkSurfaceFit.callWithSparkContext(sparkContext);
 		}
 	}
