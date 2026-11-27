@@ -535,7 +535,7 @@ public class SparkComputeCostMultiSem {
 			//SimpleMultiThreading.threadHaltUnClean();
 		}
 
-		return cost;//CostUtils.floatAsUnsignedByte(CostUtils.initializeCost(cost));
+		return cost;
 	}
 
 	protected static Interval getZcorrInterval(Long gridX, Long gridY, long[] zcorrSize, int[] zcorrBlockSize, int[] costSteps) {
