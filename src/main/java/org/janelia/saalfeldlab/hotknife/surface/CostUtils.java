@@ -1,4 +1,4 @@
-package org.janelia.saalfeldlab.hotknife.cost;
+package org.janelia.saalfeldlab.hotknife.surface;
 
 import ij.process.FloatProcessor;
 import net.imglib2.Cursor;

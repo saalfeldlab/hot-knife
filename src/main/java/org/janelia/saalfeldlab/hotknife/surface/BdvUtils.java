@@ -1,4 +1,4 @@
-package org.janelia.saalfeldlab.hotknife.cost;
+package org.janelia.saalfeldlab.hotknife.surface;
 
 import bdv.util.Bdv;
 import bdv.util.BdvFunctions;

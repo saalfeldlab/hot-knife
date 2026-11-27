@@ -1,4 +1,4 @@
-package org.janelia.saalfeldlab.hotknife.cost;
+package org.janelia.saalfeldlab.hotknife.surface;
 
 import net.imglib2.FinalInterval;
 import net.imglib2.Interval;

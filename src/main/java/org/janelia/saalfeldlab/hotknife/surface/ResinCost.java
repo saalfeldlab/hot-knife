@@ -1,4 +1,4 @@
-package org.janelia.saalfeldlab.hotknife.cost;
+package org.janelia.saalfeldlab.hotknife.surface;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;

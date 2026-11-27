@@ -1,4 +1,4 @@
-package org.janelia.saalfeldlab.hotknife.cost;
+package org.janelia.saalfeldlab.hotknife.surface;
 
 import ij.ImageJ;
 import net.imglib2.RandomAccessibleInterval;
