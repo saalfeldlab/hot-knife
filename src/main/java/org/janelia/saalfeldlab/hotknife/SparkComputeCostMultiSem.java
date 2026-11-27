@@ -18,60 +18,25 @@ package org.janelia.saalfeldlab.hotknife;
 
 import java.io.IOException;
 import java.io.Serializable;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-import net.imglib2.IterableInterval;
 import org.apache.spark.SparkConf;
-import org.apache.spark.api.java.JavaRDD;
 import org.apache.spark.api.java.JavaSparkContext;
 import org.janelia.saalfeldlab.hotknife.surface.CostPyramid;
-import org.janelia.saalfeldlab.hotknife.surface.DagmarCost;
 import org.janelia.saalfeldlab.hotknife.surface.GradientCost;
-import org.janelia.saalfeldlab.hotknife.surface.PreFilter;
-import org.janelia.saalfeldlab.hotknife.surface.ViewCost;
 import org.janelia.saalfeldlab.hotknife.surface.SingleSurfaceFit;
+import org.janelia.saalfeldlab.hotknife.surface.ViewCost;
 import org.janelia.saalfeldlab.hotknife.util.N5Path;
-import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
-import org.janelia.saalfeldlab.n5.DataType;
-import org.janelia.saalfeldlab.n5.GzipCompression;
 import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
-import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
-import org.janelia.saalfeldlab.n5.spark.downsample.N5DownsamplerSpark;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
 import org.kohsuke.args4j.Option;
 
-import ij.process.ByteProcessor;
-import net.imglib2.Cursor;
-import net.imglib2.FinalInterval;
-import net.imglib2.Interval;
-import net.imglib2.RandomAccess;
-import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
-import net.imglib2.algorithm.gauss3.Gauss3;
-import net.imglib2.converter.Converters;
-import net.imglib2.img.Img;
-import net.imglib2.img.array.ArrayImg;
-import net.imglib2.img.array.ArrayImgs;
-import net.imglib2.img.basictypeaccess.array.ByteArray;
-import net.imglib2.img.display.imagej.ImageJFunctions;
-import net.imglib2.multithreading.SimpleMultiThreading;
-import net.imglib2.type.numeric.IntegerType;
-import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.DoubleType;
-import net.imglib2.type.numeric.real.FloatType;
-import net.imglib2.util.Intervals;
 import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
-import net.imglib2.view.SubsampleIntervalView;
-import net.imglib2.view.Views;
 
 /**
  * Computes the cost pyramid for the surface of a multi-SEM slab with a {@link GradientCost} and, if
@@ -124,9 +89,6 @@ public class SparkComputeCostMultiSem {
 		};
 
 		private int[][] costSteps;
-
-		//@Option(name = "--outOfBoundsValue", usage = "value to use for out-of-bounds pixels (if not given, estimate from data)")
-		//private Integer outOfBoundsValue = null;
 
 		@Option(name = "--bottomLayerCost", usage = "value to use for bottom cost layer (default: 250)")
 		private Integer bottomLayerCost = 250;
@@ -212,34 +174,6 @@ public class SparkComputeCostMultiSem {
 		System.out.println("smooth cost Z: " + options.smoothCost );
 		System.out.println("surfaceBlockSize: " + Util.printCoordinates(options.getSurfaceBlockSize()) );
 
-		/*
-		final int outOfBoundsValue;
-		if (options.outOfBoundsValue == null) {
-
-			final String s5DatasetName;
-			if (options.inputDatasetName.endsWith("s0")) {
-				s5DatasetName = options.inputDatasetName.replaceFirst("s0$", "s5");
-			} else {
-				s5DatasetName = options.inputDatasetName + "/s5";
-			}
-
-			if (n5.datasetExists(s5DatasetName)) {
-				final IterableInterval<UnsignedByteType> lastLayer = getLastLayer(n5, s5DatasetName);
-				outOfBoundsValue = median(lastLayer);
-				System.out.println("Out of bounds value automatically computed to be " + outOfBoundsValue);
-			} else {
-				throw new RuntimeException("Cannot compute out of bounds value automatically because " + s5DatasetName +
-                                           " does not exist under " + n5Path);
-			}
-
-		} else {
-			outOfBoundsValue = options.outOfBoundsValue;
-		}
-
-		System.out.println( "outOfBoundsValue=" + outOfBoundsValue );
-		System.exit( 0 );
-		*/
-
 		CostPyramid.compute(
 				sparkContext,
 				costFunction(options),
@@ -290,54 +224,6 @@ public class SparkComputeCostMultiSem {
         logMessage("computeSurfaceFit: exit");
     }
 
-	private static IterableInterval<UnsignedByteType> getLastLayer(final N5Reader n5Reader, final String dataset) {
-		final Img<UnsignedByteType> data = N5Utils.open(n5Reader, dataset);
-		final long lastLayerIndex = data.dimension(2) - 1;
-		return Views.iterable(Views.hyperSlice(data, 2, lastLayerIndex));
-	}
-
-	public static int median(final IterableInterval<UnsignedByteType> pixels2D) {
-		int[] intensities = new int[(int) pixels2D.dimension(0) * (int) pixels2D.dimension(1)];
-		int count = 0;
-		for (final UnsignedByteType pixel : pixels2D) {
-			final int value = pixel.get();
-			if (value > 0) {
-				// threshold to avoid background pixels
-				intensities[count++] = value;
-			}
-		}
-
-		intensities = Arrays.copyOf(intensities, count);
-		Arrays.sort(intensities);
-		final int median;
-		if (count % 2 == 1) {
-			median = intensities[count / 2];
-		} else {
-			median = (intensities[count / 2] + intensities[count / 2 - 1]) / 2;
-		}
-
-		return median;
-	}
-
-	private static RandomAccessibleInterval<UnsignedByteType> mergeCosts(RandomAccessibleInterval<UnsignedByteType> topCost, RandomAccessibleInterval<UnsignedByteType> botCost) {
-
-        Img<UnsignedByteType> outCost = ArrayImgs.unsignedBytes(topCost.dimension(0), topCost.dimension(1));
-
-        RandomAccess<UnsignedByteType> topAccess = topCost.randomAccess();
-        RandomAccess<UnsignedByteType> botAccess = botCost.randomAccess();
-
-        Cursor<UnsignedByteType> outCur = outCost.localizingCursor();
-        while (outCur.hasNext()) {
-            outCur.fwd();
-            topAccess.setPosition(outCur);
-            botAccess.setPosition(outCur);
-
-            outCur.get().set(Math.min(topAccess.get().get(), botAccess.get().get()));
-        }
-
-        return outCost;
-	}
-
 	private static GradientCost costFunction(final Options options) {
 		return new GradientCost(options.median, options.smoothCost, options.bottomLayerCost);
 	}
@@ -367,203 +253,7 @@ public class SparkComputeCostMultiSem {
 		ViewCost.show(tile.getA(), tile.getB(), costFunction(options), costSteps, "[" + gridCoord[0] + "," + gridCoord[1] + "]");
 	}
 
-	protected static < T extends IntegerType<T>> boolean isAnyXYNeighboringPixelBlack( final RandomAccess<T> in )
-	{
-		// is it outside image boundaries??
-		for ( int e = 0; e <=1; ++e )
-		{
-			in.bck( e );
-			if ( in.get().getInteger() == 0 )
-				return true;
-			in.fwd( e );
-			in.fwd( e );
-			if ( in.get().getInteger() == 0 )
-				return true;
-			in.bck( e );
-		}
-		return false;
-	}
-
-	public static RandomAccessibleInterval<UnsignedByteType> processColumnAlongAxis(
-			final RandomAccessibleInterval<UnsignedByteType> zcorr,
-			final Interval zcorrInterval,
-			final boolean filter,
-			final boolean gauss,
-			long[] zcorrSize,
-			int[] costSteps,
-			int costAxis,
-			Long[] gridCoord,
-			ExecutorService executorService,
-			int bandSize,
-			int minGradient,
-			int slopeCorrXRange,
-			float slopeCorrBandFactor,
-			float maxSlope,
-			float minSlope,
-			int startThresh,
-			int kernelSize) throws Exception {
-
-		/*
-		final N5Reader n5 = new N5FSReader(n5Path);
-
-		RandomAccessibleInterval<UnsignedByteType> zcorr = N5Utils.open(n5, zcorrDataset);
-
-		// The cost function is implemented to be processed along dimension = 2, costAxis should be 0 or 2 with the current image data
-		zcorr = Views.permute(zcorr, costAxis, 2);
-
-		RandomAccessible<UnsignedByteType> zcorrExtended = Views.extendZero(zcorr);
-
-		Interval zcorrInterval = getZcorrInterval(gridCoord[0], gridCoord[1], zcorrSize, zcorrBlockSize, costSteps);
-
-		zcorr = Views.interval( zcorrExtended, zcorrInterval );
-		*/
-
-		Img<UnsignedByteType> cost = ArrayImgs.unsignedBytes(
-								     (long) Math.ceil((float)zcorrInterval.dimension(0) / (float)costSteps[0]),
-								     (long) Math.ceil((float)zcorrInterval.dimension(1) / (float)costSteps[1]),
-								     (long) Math.ceil((float)zcorrInterval.dimension(2) / (float)costSteps[2]));
-		RandomAccess<UnsignedByteType> costAccess = cost.randomAccess();
-
-		//System.out.println("Zcorr block size: " + Arrays.toString( zcorrBlockSize ) );
-		System.out.println("Zcorr interval: " + Util.printInterval( zcorrInterval ) );
-		System.out.println("Cost dimensions: " + Arrays.toString(Intervals.dimensionsAsIntArray(cost)) );
-
-		//new ij.ImageJ();
-		//ImageJFunctions.show( zcorr );
-		//SimpleMultiThreading.threadHaltUnClean();
-
-		// Loop over slices and populate cost
-		int maxZ = (int) Math.min(zcorrInterval.dimension(2), (zcorrSize[2] - gridCoord[1] * zcorrInterval.dimension(2)));// handle remaining boundary
-		for( int zIdx = 0; zIdx < maxZ; zIdx += costSteps[2] ) {
-		    RandomAccessibleInterval<UnsignedByteType> slice = Views.zeroMin(Views.hyperSlice(zcorr, 2, zIdx + zcorrInterval.min(2)));
-
-			RandomAccess<UnsignedByteType> sliceAccess = slice.randomAccess();
-			ArrayImg<UnsignedByteType, ByteArray> sliceCopy = ArrayImgs.unsignedBytes(slice.dimension(0), slice.dimension(1));
-
-			System.out.println( zIdx + " " + zcorr.max(2) + " Slice dimensions: " + Arrays.toString(Intervals.dimensionsAsIntArray(slice)));
-			System.out.println("Slice copy dimensions: " + Arrays.toString(Intervals.dimensionsAsIntArray(sliceCopy)));
-
-			Cursor<UnsignedByteType> cc = Views.zeroMin(sliceCopy).localizingCursor();
-			try {
-			while( cc.hasNext() ) {
-				cc.fwd();
-				sliceAccess.setPosition(cc);
-				cc.get().set(sliceAccess.get());// FIXME: currently getting an index error here from the set() call
-			}
-			} catch (Exception e) {
-				System.out.println("Exception: " + zIdx + ":" + gridCoord[0] + ", " + gridCoord[1] + " :: " + cc.getDoublePosition(0) + ", " + cc.getDoublePosition(1));
-				e.printStackTrace();
-			}
-
-			//ImageJFunctions.show( sliceCopy ).setTitle( "sliceCopy");
-
-			System.out.println("Compute resin.");
-
-			DagmarCost costFn = new DagmarCost();
-
-			costFn.setBandSize(bandSize);
-			costFn.setMinGradient(minGradient);
-			costFn.setSlopeCorrXRange(slopeCorrXRange);
-			costFn.setSlopeCorrBandFactor(slopeCorrBandFactor);
-			costFn.setMaxSlope(maxSlope);
-			costFn.setMinSlope(minSlope);
-			costFn.setStartThresh(startThresh);
-			costFn.setKernelSize(kernelSize);
-
-			// Compute cost on subsampled
-			//Img<FloatType> costSlice = DagmarCost.computeResin(sliceCopy, costSteps[0], executorService);
-
-			//ImagePlus imp = new ImagePlus("/Users/spreibi/Documents/Janelia/Projects/Male CNS+VNC Alignment/07m/BR-Sec37/raw.tif");
-			//sliceCopy = ArrayImgs.unsignedBytes( (byte[])imp.getProcessor().getPixels(), new long[] { imp.getWidth(), imp.getHeight() } );
-			//ImageJFunctions.show( sliceCopy );
-
-			final Interval originalInterval = new FinalInterval( new long[] { 0, 0}, new long[] { slice.dimension(0) - 1, slice.dimension(1) - 1 } );
-			final Interval interval =
-					PreFilter.filter(
-							new ByteProcessor( (int)slice.dimension(0), (int)slice.dimension(1), sliceCopy.update( null ).getCurrentStorageArray() ),
-							filter );
-
-			final RandomAccessibleInterval< FloatType > costSliceFullRes;
-
-			if ( interval != null )
-			{
-				// not completely empty (otherwise just stays black)
-
-				// run on the cut out area where there are actual images (influences cost function!)
-				RandomAccessibleInterval<FloatType> costSliceFullResRaw = costFn.computeResin( Views.interval( sliceCopy, interval ), true, false, executorService);
-
-				if ( gauss )
-				{
-					double s = costSteps[0];
-					System.out.println( Math.sqrt( s*s - 0.5*0.5 ) );
-					Gauss3.gauss( new double[] { Math.sqrt( s*s - 0.5*0.5 ), 0 }, Views.extendBorder( costSliceFullResRaw ), costSliceFullResRaw );
-				}
-
-				costSliceFullResRaw = Views.interval( Views.extendZero( Views.translate( costSliceFullResRaw, interval.min( 0 ), interval.min( 1 ) ) ), originalInterval );
-
-				// TODO? if an entire column is full of zeros, cost should be uniformly 255
-				// right now: wherever the intensity is 0 the cost is 255
-				costSliceFullRes =
-						Converters.convertRAI(
-								sliceCopy,
-								costSliceFullResRaw,
-								(i0, i1, o) -> { if ( i0.get() == 0 ) o.set( 255 ); else o.set( i1.get() ); },
-								new FloatType() );
-			}
-			else
-			{
-				costSliceFullRes = 
-						Converters.convertRAI(
-								sliceCopy,
-								(i0, o) -> o.set(255),
-								new FloatType() );
-			}
-
-			//ImageJFunctions.show( costSliceFullRes ).setDisplayRange(0, 255);;
-			//SimpleMultiThreading.threadHaltUnClean();
-
-			SubsampleIntervalView<FloatType> costSlice =
-					Views.subsample(
-							costSliceFullRes,
-							costSteps[0],
-							1);
-
-			//ImageJFunctions.show( costSlice );
-			//SimpleMultiThreading.threadHaltUnClean();
-
-			//System.out.println("Cost slice dimensions: " + Arrays.toString(Intervals.dimensionsAsIntArray(costSlice)));
-
-			costAccess = Views.hyperSlice( cost, 2, zIdx / costSteps[2] ).randomAccess();
-
-			Cursor<FloatType> csCur = Views.iterable(costSlice).localizingCursor();
-			while( csCur.hasNext() ) {
-				csCur.fwd();
-				costAccess.setPosition(csCur);
-
-				costAccess.get().set((int) csCur.get().get());
-			}
-
-
-			//ImageJFunctions.show( cost );
-			//SimpleMultiThreading.threadHaltUnClean();
-		}
-
-		return cost;
-	}
-
-	protected static Interval getZcorrInterval(Long gridX, Long gridY, long[] zcorrSize, int[] zcorrBlockSize, int[] costSteps) {
-		long startX = ( gridX * costSteps[0] ) * zcorrBlockSize[0];
-		long startZ = 0;
-		long startY = ( gridY * costSteps[1] ) * zcorrBlockSize[1];
-		long stopX = ( ( gridX + 1 ) * costSteps[0] ) * zcorrBlockSize[0] - 1;
-		long stopZ = zcorrSize[2] - 1;
-		long stopY = ( ( gridY + 1 ) * costSteps[1] ) * zcorrBlockSize[1] - 1;
-		return new FinalInterval(
-				new long[]{startX, startY, startZ},
-				new long[]{stopX, stopY, stopZ});
-	}
-
-	public static void main(final String... args) throws IOException, InterruptedException, ExecutionException {
+	public static void main(final String... args) throws IOException {
 
 		final Options options = new Options(args);
 
@@ -581,12 +271,9 @@ public class SparkComputeCostMultiSem {
 		}
 		final JavaSparkContext sc = new JavaSparkContext(conf);
 
-		//final JavaSparkContext sc = null;
-
 		computeCostAndSurfaceFit(options, sc);
 
 		sc.close();
-
 	}
 
 	public static void computeCostAndSurfaceFit(final Options options,
