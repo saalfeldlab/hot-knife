@@ -23,12 +23,17 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 
 import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.JavaRDD;
 import org.apache.spark.api.java.JavaSparkContext;
+import org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit;
+import org.janelia.saalfeldlab.hotknife.surface.HeightField;
+import org.janelia.saalfeldlab.hotknife.surface.MultiSurfaceFit;
+import org.janelia.saalfeldlab.hotknife.surface.SurfaceFit;
 import org.janelia.saalfeldlab.hotknife.util.Grid;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
 import org.janelia.saalfeldlab.hotknife.util.Show;
@@ -89,6 +94,11 @@ import picocli.CommandLine;
 import picocli.CommandLine.Option;
 
 import static org.janelia.saalfeldlab.hotknife.AbstractOptions.parseCSLongArray;
+import static org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit.costMask;
+import static org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit.inpaintCost;
+import static org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit.sumWeightedValues;
+import static org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit.weightedAverage;
+import static org.janelia.saalfeldlab.hotknife.surface.MultiSurfaceFit.initHeightFields;
 
 /**
  *
@@ -145,6 +155,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 	private boolean useVisualization = false;
 
+	/* null: the fit that goes with the options */
+	private SurfaceFit fit = null;
+
 	/*
 	--n5Path /nrs/flyem/render/n5/Z0720_07m_BR
 	--n5FieldPath /nrs/flyem/render/n5/Z0720_07m_BR
@@ -193,128 +206,76 @@ public class SparkSurfaceFit implements Callable<Void>{
 	}
 
 	/**
-	 * Mask (0) all voxel z-columns with all equal cost.
-	 *
-	 * @param <T>
-	 * @param cost
-	 * @return
+	 * @param n5Path container of the cost
+	 * @param n5FieldPath container of the height fields
+	 * @param inGroup group of the cost pyramid, with the datasets s[lastScaleIndex] to s[firstScaleIndex]
+	 * @param outGroup group of the height fields, each surface is written to outGroup/s[scale]/[name]
+	 * @param firstScaleIndex scale at which the fit starts from scratch
+	 * @param lastScaleIndex scale of the result
+	 * @param maxDeltaZ maximum slope of the surfaces in original pixels
+	 * @param initMaxDeltaZ maxDeltaZ at firstScaleIndex
+	 * @param finalMaxDeltaZ maxDeltaZ at lastScaleIndex
+	 * @param normalAxis dimension of the cost along which the surfaces are found (1 or 2)
+	 * @param fit which surfaces to fit and how
 	 */
-	private static <T extends Type<T>> RandomAccessibleInterval<UnsignedByteType> costMask(final RandomAccessibleInterval<T> cost) {
-
-		System.out.println(net.imglib2.util.Util.printInterval(cost));
-		final ArrayImg<UnsignedByteType, ByteArray> mask = ArrayImgs.unsignedBytes(cost.dimension(0), cost.dimension(1));
-		final T reference = net.imglib2.util.Util.getTypeFromInterval(cost).createVariable();
-		final ArrayCursor<UnsignedByteType> maskCursor = mask.cursor();
-		final long depth = cost.dimension(2);
-		final Cursor<? extends GenericComposite<T>> costCursor = Views.flatIterable(Views.collapse(cost)).cursor();
-		while (maskCursor.hasNext()) {
-			final UnsignedByteType maskValue = maskCursor.next();
-			final GenericComposite<T> costValue = costCursor.next();
-			reference.set(costValue.get(0));
-			for (long z = 1; z < depth; ++z) {
-				if (!reference.valueEquals(costValue.get(z))) {
-					maskValue.set(1);
-					break;
-				}
-			}
-		}
-		return Views.translate(mask, cost.min(0), cost.min(1));
+	public SparkSurfaceFit(final String n5Path,
+						   final String n5FieldPath,
+						   final String inGroup,
+						   final String outGroup,
+						   final int firstScaleIndex,
+						   final int lastScaleIndex,
+						   final double maxDeltaZ,
+						   final double initMaxDeltaZ,
+						   final double finalMaxDeltaZ,
+						   final int normalAxis,
+						   final SurfaceFit fit) {
+		this.n5Path = n5Path;
+		this.n5FieldPath = n5FieldPath;
+		this.inGroup = inGroup;
+		this.outGroup = outGroup;
+		this.firstScaleIndex = firstScaleIndex;
+		this.lastScaleIndex = lastScaleIndex;
+		this.maxDeltaZ = maxDeltaZ;
+		this.initMaxDeltaZ = initMaxDeltaZ;
+		this.finalMaxDeltaZ = finalMaxDeltaZ;
+		this.multiSem = normalAxis == 2;
+		this.fit = fit;
 	}
 
+	/**
+	 * The surface fits that go with --multiSem and without it.
+	 */
+	private static AbstractSurfaceFit defaultFit(final double minDistance, final double maxDistance, final boolean multiSem) {
+
+		return multiSem
+				? new MultiSurfaceFit(minDistance, maxDistance, 5, 255)
+				: new MultiSurfaceFit(minDistance, maxDistance, 15, null);
+	}
 
 	/**
-	 * Set all values in slice that are 0 in mask to value.
-	 * Ignores offsets and assumes that slice and mask have the same size.
-	 *
-	 * @param <T>
-	 * @param <M>
-	 * @param slice
-	 * @param mask
-	 * @param value
+	 * FIB-SEM datasets (x, y, z) need to be permuted because the surfaces are found along y, multi-SEM ones do not.
+	 */
+	private static int normalAxis(final boolean multiSem) {
+		return multiSem ? 2 : 1;
+	}
+
+	private static <T> RandomAccessibleInterval<T> normalLast(final RandomAccessibleInterval<T> img, final int normalAxis) {
+		return normalAxis == 2 ? img : Views.permute(img, normalAxis, 2);
+	}
+
+	private static double[] normalLast(final double[] values, final int normalAxis) {
+		return new double[] {values[0], values[3 - normalAxis], values[normalAxis]};
+	}
+
+	/**
+	 * See {@link AbstractSurfaceFit#maskSlice}.
 	 */
 	public static <T extends Type<T>, M extends NumericType<M>> void maskSlice(
 			final RandomAccessibleInterval<T> slice,
 			final RandomAccessibleInterval<M> mask,
 			final T value) {
 
-		final M zero = net.imglib2.util.Util.getTypeFromInterval(mask).createVariable();
-		zero.setZero();
-
-		final Cursor<M> maskCursor = Views.flatIterable(mask).cursor();
-		final Cursor<T> sliceCursor = Views.flatIterable(slice).cursor();
-		while (sliceCursor.hasNext()) {
-			sliceCursor.fwd();
-			if (maskCursor.next().valueEquals(zero))
-				sliceCursor.get().set(value);
-		}
-	}
-
-
-	private static <M extends RealType<M>> RandomAccessibleInterval<FloatType> inpaintCost(
-			final RandomAccessibleInterval<FloatType> cost,
-			final RandomAccessibleInterval<M> mask) {
-
-		final ArrayList<ArrayImg<FloatType, FloatArray>> slices = new ArrayList<>();
-		for (long z = cost.min(2); z <= cost.max(2); ++z) {
-			final FloatProcessor fpSlice = Util.materialize(Views.hyperSlice(cost, 2, z));
-			final ArrayImg<FloatType, FloatArray> slice = ArrayImgs.floats((float[])fpSlice.getPixels(), fpSlice.getWidth(), fpSlice.getHeight());
-			maskSlice(slice, mask, new FloatType(Float.NaN));
-			InpaintMasked.run(fpSlice);
-			slices.add(slice);
-		}
-
-		final long[] min = new long[cost.numDimensions()];
-		cost.min(min);
-		return Views.translate(Views.stack(slices), min);
-	}
-
-
-	private static <M extends RealType<M>> RandomAccessibleInterval<FloatType> inpaintHeightField(
-			final RandomAccessibleInterval<FloatType> heightField,
-			final RandomAccessibleInterval<M> mask) {
-
-		final FloatProcessor fpSlice = Util.materialize(heightField);
-		final ArrayImg<FloatType, FloatArray> slice =
-				ArrayImgs.floats(
-						(float[])fpSlice.getPixels(),
-						fpSlice.getWidth(),
-						fpSlice.getHeight());
-		maskSlice(slice, mask, new FloatType(Float.NaN));
-		InpaintMasked.run(fpSlice);
-
-		return Views.translate(
-				slice,
-				Intervals.minAsLongArray(mask));
-	}
-
-
-	private static <T extends RealType<T>, M extends RealType<M>> double[] sumWeightedValues(
-			final IterableInterval<T> values,
-			final IterableInterval<M> weights) {
-
-		final RealSum valueSum = new RealSum();
-		final RealSum weightSum = new RealSum();
-
-		final Cursor<M> weightsCursor = weights.cursor();
-		final Cursor<T> valuesCursor = values.cursor();
-		while (valuesCursor.hasNext()) {
-			final double weight = weightsCursor.next().getRealDouble();
-			weightSum.add(weight);
-			valueSum.add(valuesCursor.next().getRealDouble() * weight);
-
-			if (Double.isNaN(valuesCursor.get().getRealDouble()))
-				System.out.println(weight);
-		}
-		return new double[]{valueSum.getSum(), weightSum.getSum()};
-	}
-
-
-	private static <T extends RealType<T>, M extends RealType<M>> double weightedAverage(
-			final IterableInterval<T> values,
-			final IterableInterval<M> weights) {
-
-		final double[] sums = sumWeightedValues(values, weights);
-		return sums[0] / sums[1];
+		AbstractSurfaceFit.maskSlice(slice, mask, value);
 	}
 
 
@@ -332,236 +293,16 @@ public class SparkSurfaceFit implements Callable<Void>{
 	}
 
 
-
 	/**
-	 * Extract a single surface.
+	 * Only used by {@link #callSingle()}, see {@link SurfaceFit#refine}.
 	 *
-	 * Stolen from https://github.com/JaneliaSciComp/SurfaceFit/blob/master/src/main/java/net/preibisch/surface/Test.java
-	 *
-	 * @param <T>
-	 * @param cost
-	 * @param maxDz max delta z, default = 1, constraint on the surface altitude change from one pixel to another
-	 * @return
+	 * @param padding range of the cost function around the prior surfaces
 	 */
-	private static <T extends RealType<T>> RandomAccessibleInterval<IntType> extractSurface(
+	public static <T extends RealType<T>> ValuePair<RandomAccessibleInterval<FloatType>, RandomAccessibleInterval<FloatType>> updateHeightFields(
 			final RandomAccessibleInterval<T> cost,
-			final int maxDz) {
-
-		final int n = cost.numDimensions();
-
-		assert (n == 3) :"number of dimensions = 3 required.";
-
-		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<T>();
-
-		ZSurface_detector.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
-
-		ZSurface_detector.Process();
-
-		final Img<IntType> heightField =  ZSurface_detector.get_Altitude_MapInt(1);
-
-		return Views.translate(heightField, cost.min(0), cost.min(1));
-	}
-
-
-	/**
-	 * Extract a single surface.
-	 *
-	 * Stolen from https://github.com/JaneliaSciComp/SurfaceFit/blob/master/src/main/java/net/preibisch/surface/Test.java
-	 *
-	 * @param <T>
-	 * @param cost
-	 * @param maxDz max delta z, default = 1, constraint on the surface altitude change from one pixel to another
-	 * @param minDist Min_distance between surfaces (in pixel), default = 3
-	 * @param maxDist Max_distance between surfaces (in pixel), default = 15
-	 * @param numSurfaces number of surfaces
-	 * @return
-	 */
-	private static <T extends RealType<T>> RandomAccessibleInterval<IntType>[] extractSurfaces(
-			final RandomAccessibleInterval<T> cost,
-			final int maxDz,
-			final int minDist,
-			final int maxDist,
-			final int numSurfaces) {
-
-		final int n = cost.numDimensions();
-
-		assert (n == 3) :"number of dimensions = 3 required.";
-
-		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<T>();
-
-		for (int i = 0; i < numSurfaces; ++i)
-			ZSurface_detector.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
-
-		for (int i = 0; i < numSurfaces; ++i) {
-			for (int j = i + 1; j < numSurfaces; ++j) {
-				System.out.println("Adding constraints for " + (i + 1) + ", " + (j + 1));
-				ZSurface_detector.Add_NoCrossing_Constraint_Between_Surfaces(i + 1, j + 1, minDist, maxDist);
-			}
-		}
-
-		ZSurface_detector.Process();
-
-		@SuppressWarnings("unchecked")
-		final RandomAccessibleInterval<IntType>[] heightFields = new RandomAccessibleInterval[numSurfaces];
-
-		for (int i = 0; i < numSurfaces; ++i) {
-			System.out.println(i);
-
-			final Img<IntType> heightMap =  ZSurface_detector.get_Altitude_MapInt(i + 1);
-			heightFields[i] = Views.translate(heightMap, cost.min(0), cost.min(1));
-		}
-
-		return heightFields;
-	}
-
-
-	/**
-	 *
-	 * @param <T>
-	 * @param <M>
-	 * @param transformedCost
-	 * @param mask serves as both mask and target interval (don't forget the offsets)
-	 * @param heightFieldScaled
-	 * @param offsetZScaledAvg
-	 * @param padding
-	 * @param maxStepSize
-	 * @return
-	 */
-	private static <
-					T extends RealType<T>,
-					M extends RealType<M>> RandomAccessibleInterval<FloatType> calculateHeightField(
-							final RandomAccessible<T> transformedCost,
-							final RandomAccessibleInterval<M> mask,
-							final RealRandomAccessible<DoubleType> heightFieldScaled,
-							final double offsetZScaledAvg,
-							final long padding,
-							final int maxStepSize) {
-
-		final long min = (long)Math.floor(offsetZScaledAvg - padding);
-
-		final RandomAccessibleInterval<T> cropTransformCost = Views.interval(
-				transformedCost,
-				new long[] {mask.min(0), mask.min(1), min},
-				new long[] {mask.max(0), mask.max(1), min + padding * 2 - 1});
-
-		//ImageJFunctions.show( cropTransformCost, "cropTransformCost" );
-
-		final RandomAccessibleInterval<FloatType> inpaintedCropTransformCost = inpaintCost(
-				Converters.convert(
-						cropTransformCost,
-						(a, b) -> b.set(a.getRealFloat()),
-						new FloatType()),
-				mask);
-
-		//ImageJFunctions.show( inpaintedCropTransformCost, "inpaintedCropTransformCost" );
-
-		final RandomAccessibleInterval<IntType> heightFieldUpdate = extractSurface(
-				inpaintedCropTransformCost,
-				maxStepSize);
-
-		//ImageJFunctions.show( heightFieldUpdate, "heightFieldUpdate" );
-		System.out.println("height field update " + net.imglib2.util.Util.printInterval(heightFieldUpdate));
-
-		final RandomAccessibleInterval<DoubleType> doubleFixedHeightField = Converters.convert(
-				heightFieldUpdate,
-				(a, b) -> b.setReal(a.get() - 1 - padding),
-				new DoubleType());
-
-		final RandomAccessibleInterval<FloatType> updatedMinField = Converters.convert(
-			Views.collapseReal(
-					Views.stack(
-						Views.interval(
-								Views.raster(heightFieldScaled),
-								heightFieldUpdate),
-						doubleFixedHeightField)),
-			(a, b) -> b.set(a.get(0).getRealFloat() + a.get(1).getRealFloat()),
-			new FloatType());
-
-		//ImageJFunctions.show( updatedMinField, "updatedMinField" );
-		//SimpleMultiThreading.threadHaltUnClean();
-		return inpaintHeightField(
-				updatedMinField,
-				mask);
-	}
-
-
-	/**
-	 * Generate an updated min height field for a cost function warped by
-	 * a given min and max height field that are usually lower scale.
-	 *
-	 * @param <T>
-	 * @param cost at target resolution
-	 * @param mask serves as both mask and target interval in x,y (don't forget the offsets)
-	 *
-	 * @return
-	 */
-	public static <
-					T extends RealType<T>,
-					M extends RealType<M>,
-					F extends RealType<F>> RandomAccessibleInterval<FloatType>[] initHeightFields(
-			final RandomAccessibleInterval<T> cost,
-			final RandomAccessibleInterval<M> mask,
-			final int maxStepSize,
-			final int minDistance,
-			final int maxDistance,
-			final int numSurfaces) {
-
-		System.out.println( "initHeightFields" );
-		System.out.println( "maxStepSize: " + maxStepSize);
-		System.out.println( "minDistance:" + minDistance);
-		System.out.println( "maxDistance: " + maxDistance );
-		
-		final long min = (long)Math.floor(cost.min(2));
-
-		final RandomAccessibleInterval<IntType>[] intHeightFields = extractSurfaces(
-				cost,
-				maxStepSize,
-				minDistance,
-				maxDistance,
-				numSurfaces);
-
-		@SuppressWarnings("unchecked")
-		final RandomAccessibleInterval<FloatType>[] heightFields = new RandomAccessibleInterval[numSurfaces];
-
-		for (int i = 0; i < numSurfaces; ++i) {
-
-			final RandomAccessibleInterval<FloatType> doubleFixedHeightField = Converters.convert(
-					intHeightFields[i],
-					(a, b) -> b.setReal(a.get() - 1 + min),
-					new FloatType());
-
-			heightFields[i] = inpaintHeightField(doubleFixedHeightField, mask);
-		}
-
-		return heightFields;
-	}
-
-
-	/**
-	 * Generate an updated min height field for a cost function warped by
-	 * a given min and max height field that are usually lower scale.
-	 *
-	 * @param <T>
-	 * @param cost at target resolution
-	 * @param mask serves as both mask and target interval in x,y (don't forget the offsets)
-	 * @param minField in scaled and shifted z-coordinates according to scale
-	 * @param maxField in scaled and shifted z-coordinates according to scale
-	 * @param minAvg weighted average of minField
-	 * @param maxAvg weighted average of maxField
-	 * @param scale scale factors transforming minFIeld and maxField to cost
-	 * @param padding range of the cost function around the prior min face
-	 * @param multiSem different outofbounds required for both types of em scope
-	 *
-	 * @return
-	 */
-	public static <
-					T extends RealType<T>,
-					M extends RealType<M>,
-					F extends RealType<F>> ValuePair<RandomAccessibleInterval<FloatType>, RandomAccessibleInterval<FloatType>> updateHeightFields(
-			final RandomAccessibleInterval<T> cost,
-			final RandomAccessibleInterval<M> mask,
-			final RandomAccessibleInterval<F> minField,
-			final RandomAccessibleInterval<F> maxField,
+			final RandomAccessibleInterval<UnsignedByteType> mask,
+			final RandomAccessibleInterval<FloatType> minField,
+			final RandomAccessibleInterval<FloatType> maxField,
 			final double minAvg,
 			final double maxAvg,
 			final double[] scale,
@@ -569,71 +310,15 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final int maxStepSize,
 			final boolean multiSem ) {
 
-		//System.out.println( "minAvg: " + minAvg );
-		//System.out.println( "maxAvg: " + maxAvg );
-		//System.out.println( "scale: " + net.imglib2.util.Util.printCoordinates( scale ) );
-		//System.out.println( "padding: " + padding );
-		//System.out.println( "maxStepSize: " + maxStepSize );
-
-		final RealRandomAccessible<DoubleType> minFieldScaled =
-				Transform.scaleAndShiftHeightField(
-						Transform.scaleAndShiftHeightFieldValues(
-								minField,
-								scale[2],
-								0),
-						Arrays.copyOf(scale, 2));
-
-		//ImageJFunctions.show(Views.interval(Views.raster(minFieldScaled), cost), "min field scaled");
-
-		final RealRandomAccessible<DoubleType> maxFieldScaled =
-				Transform.scaleAndShiftHeightField(
-						Transform.scaleAndShiftHeightFieldValues(
-								maxField,
-								scale[2],
-								0),
-						Arrays.copyOf(scale, 2));
-
-		//ImageJFunctions.show(Views.interval(Views.raster(maxFieldScaled), cost), "max field scaled");
-
-		final double offsetZScaledMinAvg = (minAvg + 0.5) * scale[2] - 0.5;
-		final double offsetZScaledMaxAvg = (maxAvg + 0.5) * scale[2] - 0.5;
-
-		//System.out.println( "offsetZScaledMinAvg: " + offsetZScaledMinAvg );
-		//System.out.println( "offsetZScaledMaxAvg: " + offsetZScaledMaxAvg );
-
-		final FlattenTransform<DoubleType> flatteningTransform =
-				new FlattenTransform<>(
-						minFieldScaled,
-						maxFieldScaled,
-						offsetZScaledMinAvg,
-						offsetZScaledMaxAvg);
-
-		final RealTransformRandomAccessible<T, ? extends RealTransform> transformedCost = RealViews.transform(
-				Views.interpolate(
-						multiSem ? Views.extendValue(cost,255) : Views.extendBorder(cost),
-						//Views.extendBorder(cost), // TODO: this is a problem at the borders since the multi-sem cost function tends to be the same across all pixels in z=0
-						new NLinearInterpolatorFactory<>()),
-				flatteningTransform);
-
-		//ImageJFunctions.show(Views.interval(Views.raster(transformedCost), cost), "transformed cost");
-
-		final RandomAccessibleInterval<FloatType> updatedMinField = calculateHeightField(
-				transformedCost,
+		final List<RandomAccessibleInterval<FloatType>> fields = defaultFit(0, 0, multiSem).refine(
+				cost,
 				mask,
-				minFieldScaled,
-				offsetZScaledMinAvg,
+				Arrays.asList(new HeightField(minField, minAvg), new HeightField(maxField, maxAvg)),
+				scale,
 				padding,
 				maxStepSize);
 
-		final RandomAccessibleInterval<FloatType> updatedMaxField = calculateHeightField(
-				transformedCost,
-				mask,
-				maxFieldScaled,
-				offsetZScaledMaxAvg,
-				padding,
-				maxStepSize);
-
-		return new ValuePair<>(updatedMinField, updatedMaxField);
+		return new ValuePair<>(fields.get(0), fields.get(1));
 	}
 
 
@@ -647,7 +332,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 
 	/**
-	 * Update the height field for a block.
+	 * Update the height fields for a block.
 	 *
 	 * @param n5CostPath n5 container for cost, input only
 	 * @param n5FieldPath n5 container for height fields, both in put and output
@@ -657,9 +342,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 * @param blockMinOut 2D min coordinates of the out put block
 	 * @param blockSizeOut 2D size of the output block
 	 * @param blockPadding 2D padding of the output block for processing
-	 * @param padding padding in z around the previous surface
 	 * @param maxStepSize maximum z step size for surface update in output space
-	 * @param multisem different parameters depending on the type of em scope
+	 * @param normalAxis dimension of the cost along which the surfaces are found (1 or 2)
+	 * @param fit how to update the height fields
 	 *
 	 * @return value and weight sums of the updated height fields (can be all 0 if everything is masked)
 	 *
@@ -674,27 +359,14 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final long[] blockMinOut,
 			final long[] blockSizeOut,
 			final long[] blockPadding,
-			final long padding,
 			final int maxStepSize,
-			final boolean multisem ) throws IOException {
+			final int normalAxis,
+			final SurfaceFit fit ) throws IOException {
 
 		final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
 		final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
 
-		@SuppressWarnings("unchecked")
-		final RandomAccessibleInterval<UnsignedByteType> fullCost;
-
-		if ( multisem )
-		{
-			fullCost = (RandomAccessibleInterval<UnsignedByteType>)wrap( N5Utils.open(n5Cost, costDataset) );
-		}
-		else
-		{
-			fullCost = Views.permute(
-					(RandomAccessibleInterval<UnsignedByteType>)wrap( N5Utils.open(n5Cost, costDataset) ),
-					1,
-					2);
-		}
+		final RandomAccessibleInterval<UnsignedByteType> fullCost = normalLast(wrap( N5Utils.open(n5Cost, costDataset) ), normalAxis);
 
 		final long[] blockMin = new long[blockMinOut.length];
 		Arrays.setAll(
@@ -722,48 +394,26 @@ public class SparkSurfaceFit implements Callable<Void>{
 							fullCost.max(2)});
 		final RandomAccessibleInterval<UnsignedByteType> mask = costMask(cost);
 
+		final List<String> names = fit.surfaceNames();
+
 		if (maskEmpty(Views.iterable(mask)))
-			return new double[][] {{0, 0}, {0, 0}};
+			return new double[names.size()][2];
 
-		final double[] downsamplingFactorsXZY = n5Cost.getAttribute(costDataset, "downsamplingFactors", double[].class);
-		final double[] downsamplingFactors = new double[]{
-				downsamplingFactorsXZY[0],
-				downsamplingFactorsXZY[multisem ? 1 : 2],
-				downsamplingFactorsXZY[multisem ? 2 : 1]};
-
-		final RandomAccessibleInterval<FloatType> minField = N5Utils.open(n5Field, heightFieldGroup + "/min");
-		final RandomAccessibleInterval<FloatType> maxField = N5Utils.open(n5Field, heightFieldGroup + "/max");
-		final double minAvg = n5Field.getAttribute(heightFieldGroup + "/min", "avg", double.class);
-		final double maxAvg = n5Field.getAttribute(heightFieldGroup + "/max", "avg", double.class);
-
+		final double[] downsamplingFactors = normalLast(n5Cost.getAttribute(costDataset, "downsamplingFactors", double[].class), normalAxis);
 		final double[] downsamplingHeightField = n5Field.getAttribute(heightFieldGroup, "downsamplingFactors", double[].class);
 		final double[] scale = new double[] {
 				downsamplingHeightField[0] / downsamplingFactors[0],
 				downsamplingHeightField[1] / downsamplingFactors[1],
 				downsamplingHeightField[2] / downsamplingFactors[2]};
 
-		final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
-		final int oldMaxStepSize = (int)Math.max(1, Math.round(dzScale * 0.25));
-		final int oldPadding = 8 * (int)Math.round(scale[2]) * 2 + 1;
-
-		System.out.println("step size: old = " + oldMaxStepSize + ", new = " + maxStepSize);
-		System.out.println("padding: old = " + oldPadding + ", new = " + padding);
-
 		System.out.println("scale " + Arrays.toString(scale));
-
 		System.out.println("mask " + net.imglib2.util.Util.printInterval(mask));
 
-		final ValuePair<RandomAccessibleInterval<FloatType>, RandomAccessibleInterval<FloatType>> fields = updateHeightFields(
-				cost,
-				mask,
-				minField,
-				maxField,
-				minAvg,
-				maxAvg,
-				scale,
-				padding,
-				maxStepSize,
-				multisem );
+		final List<HeightField> priors = new ArrayList<>();
+		for (final String name : names)
+			priors.add(HeightField.open(n5Field, heightFieldGroup + "/" + name));
+
+		final List<RandomAccessibleInterval<FloatType>> fields = fit.refine(cost, mask, priors, scale, maxStepSize);
 
 		final FinalInterval cropInterval = new FinalInterval(
 				blockMinOut,
@@ -772,37 +422,29 @@ public class SparkSurfaceFit implements Callable<Void>{
 						Math.min(mask.max(1), blockSizeOut[1] + blockMinOut[1] - 1)
 				});
 
-		System.out.println("crop interval " + net.imglib2.util.Util.printInterval(cropInterval) + " from " + net.imglib2.util.Util.printInterval(fields.getA()));
+		System.out.println("crop interval " + net.imglib2.util.Util.printInterval(cropInterval) + " from " + net.imglib2.util.Util.printInterval(fields.get(0)));
 
-		final IntervalView<FloatType> minFieldOut = Views.interval(fields.getA(), cropInterval);
-		final IntervalView<FloatType> maxFieldOut = Views.interval(fields.getB(), cropInterval);
+		final double[][] sums = new double[names.size()][];
+		for (int i = 0; i < sums.length; ++i) {
+			final IntervalView<FloatType> fieldOut = Views.interval(fields.get(i), cropInterval);
+			final String fieldOutName = heightFieldGroupOutput + "/" + names.get(i);
 
-		final String minFieldOutName = heightFieldGroupOutput + "/min";
-		final String maxFieldOutName = heightFieldGroupOutput + "/max";
+			N5Utils.saveBlock(
+					fieldOut,
+					n5Field,
+					fieldOutName,
+					n5Field.getDatasetAttributes(fieldOutName));
 
-		N5Utils.saveBlock(
-				minFieldOut,
-				n5Field,
-				minFieldOutName,
-				n5Field.getDatasetAttributes(minFieldOutName));
-		N5Utils.saveBlock(
-				maxFieldOut,
-				n5Field,
-				maxFieldOutName,
-				n5Field.getDatasetAttributes(maxFieldOutName));
-
-		return new double[][] {
-				sumWeightedValues(
-						Views.flatIterable(minFieldOut),
-						Views.flatIterable(mask)),
-				sumWeightedValues(
-						Views.flatIterable(maxFieldOut),
-						Views.flatIterable(mask))};
+			sums[i] = sumWeightedValues(
+					Views.flatIterable(fieldOut),
+					Views.flatIterable(mask));
+		}
+		return sums;
 	}
 
 
 	/**
-	 * Update the height field by splitting into blocks.
+	 * Update the height fields by splitting into blocks.
 	 *
 	 * @param n5CostPath n5 container for cost, input only
 	 * @param n5FieldPath n5 container for height fields, both in put and output
@@ -811,7 +453,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 * @param heightFieldGroupOutput output height field group
 	 * @param blockSizeOut 2D size of the output block
 	 * @param blockPadding 2D padding of the output block for processing
-	 * @param multiSem different parameters depending on type of em scope
+	 * @param maxDeltaZ maximum slope of the surfaces in original pixels
+	 * @param normalAxis dimension of the cost along which the surfaces are found (1 or 2)
+	 * @param fit how to update the height fields
 	 *
 	 * @throws IOException if something goes wrong with the n5 containers
 	 */
@@ -825,8 +469,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final long[] blockSizeOut,
 			final long[] blockPadding,
 			final double maxDeltaZ,
-			final int maxDeltaZTimes,
-			final boolean multiSem ) throws IOException {
+			final int normalAxis,
+			final SurfaceFit fit ) throws IOException {
 
         final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
         final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
@@ -840,35 +484,18 @@ public class SparkSurfaceFit implements Callable<Void>{
 		}
 		final long[] dimensions = new long[] {
 				dimensionsXZY[0],
-				dimensionsXZY[multiSem ? 1 : 2],
-				dimensionsXZY[multiSem ? 2 : 1]};
+				dimensionsXZY[3 - normalAxis],
+				dimensionsXZY[normalAxis]};
 		final double[] downsamplingFactorsXZY = n5Cost.getAttribute(costDataset, "downsamplingFactors", double[].class);
 		if (downsamplingFactorsXZY == null) {
 			throw new IllegalArgumentException("downsamplingFactors attribute missing from costDataset " + costDataset);
 		}
-		final double[] downsamplingFactors = new double[] {
-				downsamplingFactorsXZY[0],
-				downsamplingFactorsXZY[multiSem ? 1 : 2],
-				downsamplingFactorsXZY[multiSem ? 2 : 1]};
+		final double[] downsamplingFactors = normalLast(downsamplingFactorsXZY, normalAxis);
 		final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
 		final int maxStepSize = (int)Math.max(1, Math.round(dzScale * maxDeltaZ));
-		final int padding;
-
-		/*
-		// from callSingle()
-		if ( multiSem )
-			padding = 2 * (int)Math.round(scale[2]) * 2 + 1;
-		else
-			padding = 8 * (int)Math.round(scale[2]) * 2 + 1;
-		*/
-
-		if ( multiSem )
-			padding = Math.max(maxStepSize + 2, Math.max(5, maxStepSize * maxDeltaZTimes + 1));
-		else
-			padding = Math.max(15, Math.max(maxStepSize + 2, maxStepSize * maxDeltaZTimes + 1));
 
 		System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
-		System.out.println("max step size " + maxStepSize + ", z-padding with " + padding + "px");
+		System.out.println("max step size " + maxStepSize);
 
 		n5Field.createGroup(heightFieldGroupOutput);
 		n5Field.setAttribute(heightFieldGroupOutput, "downsamplingFactors", downsamplingFactors);
@@ -878,14 +505,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 						blockSizeOutInt,
 						DataType.FLOAT32,
 						new GzipCompression());
-		final String minDataset = heightFieldGroupOutput + "/min";
-		final String maxDataset = heightFieldGroupOutput + "/max";
-		n5Field.createDataset(
-				minDataset,
-				attributes);
-		n5Field.createDataset(
-				maxDataset,
-				attributes);
+		final List<String> names = fit.surfaceNames();
+		for (final String name : names)
+			n5Field.createDataset(heightFieldGroupOutput + "/" + name, attributes);
 
 		final JavaRDD<long[][]> grid = sc.parallelize(
 				Grid.create(
@@ -904,9 +526,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 							cell[0],
 							cell[1],
 							blockPadding,
-							padding,
 							maxStepSize,
-							multiSem));
+							normalAxis,
+							fit));
 
 		final double[][] sumAvgs = avgs.reduce((a, b) -> {
 
@@ -918,8 +540,41 @@ public class SparkSurfaceFit implements Callable<Void>{
 			return c;
 		});
 
-		n5Field.setAttribute(minDataset, "avg", sumAvgs[0][0] / sumAvgs[0][1]);
-		n5Field.setAttribute(maxDataset, "avg", sumAvgs[1][0] / sumAvgs[1][1]);
+		for (int i = 0; i < sumAvgs.length; ++i)
+			n5Field.setAttribute(heightFieldGroupOutput + "/" + names.get(i), "avg", sumAvgs[i][0] / sumAvgs[i][1]);
+	}
+
+
+	/**
+	 * Only used by {@link #callSparkAndVisualization()}.
+	 *
+	 * @param maxDeltaZTimes ignored, the fit decides how deep the band around the previous surface is
+	 */
+	public static void updateHeightFields(
+			final JavaSparkContext sc,
+			final String n5CostPath,
+			final String n5FieldPath,
+			final String costDataset,
+			final String heightFieldGroup,
+			final String heightFieldGroupOutput,
+			final long[] blockSizeOut,
+			final long[] blockPadding,
+			final double maxDeltaZ,
+			final int maxDeltaZTimes,
+			final boolean multiSem ) throws IOException {
+
+		updateHeightFields(
+				sc,
+				n5CostPath,
+				n5FieldPath,
+				costDataset,
+				heightFieldGroup,
+				heightFieldGroupOutput,
+				blockSizeOut,
+				blockPadding,
+				maxDeltaZ,
+				normalAxis(multiSem),
+				defaultFit(0, 0, multiSem));
 	}
 
 
@@ -1426,82 +1081,41 @@ public class SparkSurfaceFit implements Callable<Void>{
 									 final long[] blockSize)
 			throws IOException {
 
-        final N5Reader n5 = N5Util.createN5Reader(n5Path);
+		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
+		final int normalAxis = normalAxis(multiSem);
 
 		/* initialize */
-		double minAvg;
-		double maxAvg;
-
-		final double[] downsamplingFactors = new double[3];
-
-		RandomAccessibleInterval<FloatType> minField;
-		RandomAccessibleInterval<FloatType> maxField;
 		{
 			System.out.println( "Processing scale: " + firstScaleIndex );
 
-            final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
+			final N5Reader n5 = N5Util.createN5Reader(n5Path);
+			final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
 
 			final String dataset = inGroup + "/s" + firstScaleIndex;
-			final RandomAccessibleInterval<UnsignedByteType> cost = wrap( N5Utils.openVolatile(n5, dataset) );
-			final RandomAccessibleInterval<UnsignedByteType> permutedCost = multiSem ? cost : Views.permute(cost, 1, 2);
-			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(permutedCost);
-			final RandomAccessibleInterval<FloatType> inpaintedCost = inpaintCost(
-					Converters.convert(
-								permutedCost,
-								(a, b) -> b.set(a.getRealFloat()),
-								new FloatType()),
-					mask);
+			final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(wrap( N5Utils.openVolatile(n5, dataset) ), normalAxis);
+			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(cost);
 
-			final double[] downsamplingFactorsXZY = n5.getAttribute(dataset, "downsamplingFactors", double[].class);
-			if ( multiSem )
-			{
-				downsamplingFactors[0] = downsamplingFactorsXZY[0];
-				downsamplingFactors[1] = downsamplingFactorsXZY[1];
-				downsamplingFactors[2] = downsamplingFactorsXZY[2];
-			}
-			else
-			{
-				downsamplingFactors[0] = downsamplingFactorsXZY[0];
-				downsamplingFactors[1] = downsamplingFactorsXZY[2];
-				downsamplingFactors[2] = downsamplingFactorsXZY[1];
-			}
+			final double[] downsamplingFactors = normalLast(n5.getAttribute(dataset, "downsamplingFactors", double[].class), normalAxis);
 			final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
 
 			System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
 
-			final RandomAccessibleInterval<FloatType>[] heightFields = initHeightFields(
-					inpaintedCost,
+			final List<RandomAccessibleInterval<FloatType>> heightFields = fit.init(
+					cost,
 					mask,
 					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
-					(int)Math.ceil(minDistance / downsamplingFactors[2]),
-					Math.min((int)inpaintedCost.dimension(2) - 1, (int)Math.ceil(maxDistance / downsamplingFactors[2])),
-					2);
-
-			minAvg = weightedAverage(Views.flatIterable(heightFields[0]), Views.flatIterable(mask));
-			maxAvg = weightedAverage(Views.flatIterable(heightFields[1]), Views.flatIterable(mask));
-
-			System.out.println( "minAvg: " + minAvg + ", maxAvg: " + maxAvg);
-
-			if (minAvg > maxAvg) {
-				final double a = minAvg;
-				minAvg = maxAvg;
-				maxAvg = a;
-				minField = heightFields[1];
-				maxField = heightFields[0];
-			} else {
-				minField = heightFields[0];
-				maxField = heightFields[1];
-			}
+					downsamplingFactors[2]);
 
 			final String groupName = outGroup + "/s" + firstScaleIndex;
 			n5Writer.createGroup(groupName);
 			n5Writer.setAttribute(groupName, "downsamplingFactors", downsamplingFactors);
-			final String minDataset = groupName + "/min";
-			N5Utils.save(minField, n5Writer, minDataset, new int[] {1024, 1024}, new GzipCompression());
-			n5Writer.setAttribute(minDataset, "avg", minAvg);
-			final String maxDataset = groupName + "/max";
-			N5Utils.save(maxField, n5Writer, maxDataset, new int[] {1024, 1024}, new GzipCompression());
-			n5Writer.setAttribute(maxDataset, "avg", maxAvg);
+			for (int i = 0; i < heightFields.size(); ++i) {
+				final String heightFieldDataset = groupName + "/" + fit.surfaceNames().get(i);
+				final double avg = weightedAverage(Views.flatIterable(heightFields.get(i)), Views.flatIterable(mask));
+				System.out.println( heightFieldDataset + " avg: " + avg );
+				N5Utils.save(heightFields.get(i), n5Writer, heightFieldDataset, new int[] {1024, 1024}, new GzipCompression());
+				n5Writer.setAttribute(heightFieldDataset, "avg", avg);
+			}
 		}
 
 		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
@@ -1522,8 +1136,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 					blockSize,
 					blockPadding,
 					maxDeltaZ,
-					2,
-					multiSem );
+					normalAxis,
+					fit );
 		}
 	}
 
