@@ -64,29 +64,28 @@ public class SparkComputeCostMultiSemBatch
         final List<String[]> listOfArgsForEachRawStack = buildListOfArgsForEachRawStack(batchOptions.n5PathInput,
                                                                                         rawStacks);
         final SparkConf conf = new SparkConf().setAppName("SparkComputeCostMultiSemBatch");
-        final JavaSparkContext sparkContext = new JavaSparkContext(conf);
 
+        try (final JavaSparkContext sparkContext = new JavaSparkContext(conf)) {
 
-        for (int i = 0; i < rawStacks.size(); i++) {
+            for (int i = 0; i < rawStacks.size(); i++) {
 
-            final RawStack rawStack = rawStacks.get(i);
-            final String[] rawStackArgs = listOfArgsForEachRawStack.get(i);
+                final RawStack rawStack = rawStacks.get(i);
+                final String[] rawStackArgs = listOfArgsForEachRawStack.get(i);
 
-            logMessage(SparkComputeCostMultiSemBatch.class.getName(),
-                       "process " + rawStack.getRawStack() + " with args " + Arrays.toString(rawStackArgs));
-
-            final SparkComputeCostMultiSem.Options stackOptions = new SparkComputeCostMultiSem.Options(rawStackArgs);
-
-            if (stackOptions.parsedSuccessfully) {
-                SparkComputeCostMultiSem.computeCostAndSurfaceFit(stackOptions, sparkContext);
-            } else {
                 logMessage(SparkComputeCostMultiSemBatch.class.getName(),
-                           "failed to parse args");
+                           "process " + rawStack.getRawStack() + " with args " + Arrays.toString(rawStackArgs));
+
+                final SparkComputeCostMultiSem.Options stackOptions = new SparkComputeCostMultiSem.Options(rawStackArgs);
+
+                if (stackOptions.parsedSuccessfully) {
+                    SparkComputeCostMultiSem.computeCostAndSurfaceFit(stackOptions, sparkContext);
+                } else {
+                    logMessage(SparkComputeCostMultiSemBatch.class.getName(),
+                               "failed to parse args");
+                }
+
             }
-
         }
-
-        sparkContext.close();
     }
 
     private static List<String[]> buildListOfArgsForEachRawStack(final String n5PathInput,
@@ -127,7 +126,7 @@ public class SparkComputeCostMultiSemBatch
                         "--costSteps", "2,2,1",
                         "--costSteps", "2,2,1",
                         "--bottomLayerCost", "250",
-                        "--surfaceN5Output", rawStack.getHeightfieldsDataset(),
+                        "--surfaceN5Output", hfDataset,
                         "--surfaceBlockSize", "1024,1024",
                         "--surfaceFirstScale", "8",
                         "--surfaceLastScale", "1",
