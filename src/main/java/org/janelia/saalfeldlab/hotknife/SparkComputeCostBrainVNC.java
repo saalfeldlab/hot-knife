@@ -4,12 +4,11 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.JavaRDD;
 import org.apache.spark.api.java.JavaSparkContext;
+import org.janelia.saalfeldlab.hotknife.surface.ResinCost;
 import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
 import org.janelia.saalfeldlab.hotknife.util.Show;
 import org.janelia.saalfeldlab.n5.DataType;
@@ -179,10 +178,6 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 		//new ImageJ();
 		//ImageJFunctions.show( cropped );
 
-		//ExecutorService executorService =  Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors() - 2);
-		ExecutorService executorService =  Executors.newFixedThreadPool(1 );
-		//ExecutorService executorService =  Executors.newCachedThreadPool();
-
 		final boolean filter = false;
 		final boolean gauss = true;
 
@@ -190,7 +185,6 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 		cropped.dimensions( zcorrSize );
 		final int[] costSteps = new int[]{1,1,1};
 		final Long[] gridCoord = new Long[] { 0l, 0l };
-		final int costAxis=2;
 
 		final int bandSize=50;
 		final float maxSlope=0.04f;
@@ -201,18 +195,14 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 		final int startThresh = 50;
 		final int kernelSize = 5;
 
-		SparkComputeCost.processColumnAlongAxis(
+		processColumnAlongAxis(
 				cropped,
-				new FinalInterval( cropped ), 
+				new FinalInterval( cropped ),
 				filter,
 				gauss,
-				//costBlockSize,
-				//zcorrBlockSize,
 				zcorrSize,
 				costSteps,
-				costAxis,
 				gridCoord,
-				executorService,
 				bandSize,
 				minGradient,
 				slopeCorrXRange,
@@ -289,7 +279,6 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 		};
 
 		final int[] costSteps = costStepsDownsample[ 0 ];//new int[]{6,1,6};
-		final int costAxis=2;
 
 		long[] costSize = new long[]{ zcorrSize[0] / costSteps[0], zcorrSize[1] / costSteps[1], zcorrSize[2] / costSteps[2] };
 
@@ -313,10 +302,10 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 		for (long x = 0; x < gridXSize; x++) {
 			for (long z = 0; z < gridZSize; z++) {
 
-				//if ( x == 35 ) System.out.println( "z: " + z + ": " + SparkComputeCost.getZcorrInterval(x, z, zcorrSize, zcorrBlockSize, costSteps).min( 2 ));
+				//if ( x == 35 ) System.out.println( "z: " + z + ": " + getZcorrInterval(x, z, zcorrSize, zcorrBlockSize, costSteps).min( 2 ));
 				gridCoords.add(new Long[]{x, z});
 			}
-			//System.out.println( "x: " + x + ": " + SparkComputeCost.getZcorrInterval(x, 0l, zcorrSize, zcorrBlockSize, costSteps).min( 0 ) );
+			//System.out.println( "x: " + x + ": " + getZcorrInterval(x, 0l, zcorrSize, zcorrBlockSize, costSteps).min( 0 ) );
 		}
 
 		System.out.println("Processing " + gridCoords.size() + " grid pairs. " + gridXSize + " by " + gridZSize);
@@ -339,8 +328,6 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 
 		rddSlices.foreachPartition( gridCoordPartition -> {
 
-			final ExecutorService executorService =  Executors.newFixedThreadPool(1 );
-
 			gridCoordPartition.forEachRemaining(gridCoord -> {
 
 				try {
@@ -349,24 +336,20 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 					final RandomAccessibleInterval<UnsignedByteType> brainVNCvolume = Views.zeroMin( openCropFullBrain( n5Path, n5Dataset, min, max ).getA() );
 
 					// cut out the relevant block
-					final Interval zcorrInterval = SparkComputeCost.getZcorrInterval(gridCoord[0], gridCoord[1], zcorrSize, zcorrBlockSize, costSteps);
+					final Interval zcorrInterval = getZcorrInterval(gridCoord[0], gridCoord[1], zcorrSize, zcorrBlockSize, costSteps);
 					final RandomAccessibleInterval<UnsignedByteType> zcorr = Views.interval( brainVNCvolume, zcorrInterval );
 
 					System.out.println("Processing inteval " + Util.printInterval( zcorrInterval ) + " for gridCoord " + gridCoord[ 0 ] + "," + gridCoord[ 1 ] );
 
 					// run cost
-					final RandomAccessibleInterval<UnsignedByteType> cost = SparkComputeCost.processColumnAlongAxis(
+					final RandomAccessibleInterval<UnsignedByteType> cost = processColumnAlongAxis(
 							zcorr,
-							new FinalInterval( zcorr ), 
+							new FinalInterval( zcorr ),
 							filter,
 							gauss,
-							//costBlockSize,
-							//zcorrBlockSize,
 							zcorrSize,
 							costSteps,
-							costAxis,
 							gridCoord,
-							executorService,
 							bandSize,
 							minGradient,
 							slopeCorrXRange,
@@ -411,8 +394,6 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 				}
 				
 			});
-
-			executorService.shutdown();
 
 			});
 
@@ -461,6 +442,66 @@ public class SparkComputeCostBrainVNC  implements Callable<Void>
 			sparkSurfaceFit.callWithSparkContext(sparkContext);
 		}
 
+	}
+
+	/**
+	 * Computes the {@link ResinCost} of one tile.
+	 *
+	 * @param zcorr the raw data of the tile (x, y, z), the surface normal is y
+	 * @param zcorrInterval the interval of the tile, it can extend past the volume in z
+	 * @param zcorrSize the size of the whole volume
+	 * @param costSteps subsampling of the cost in x, y, z
+	 * @param gridCoord grid position (x, z) of the tile
+	 * @return the cost of the tile, zero where the tile is outside of the volume
+	 */
+	private static RandomAccessibleInterval<UnsignedByteType> processColumnAlongAxis(
+			final RandomAccessibleInterval<UnsignedByteType> zcorr,
+			final Interval zcorrInterval,
+			final boolean filter,
+			final boolean gauss,
+			final long[] zcorrSize,
+			final int[] costSteps,
+			final Long[] gridCoord,
+			final int bandSize,
+			final int minGradient,
+			final int slopeCorrXRange,
+			final float slopeCorrBandFactor,
+			final float maxSlope,
+			final float minSlope,
+			final int startThresh,
+			final int kernelSize) {
+
+		// only the slices inside of the volume
+		final long maxZ = Math.min(zcorrInterval.dimension(2), (zcorrSize[2] - gridCoord[1] * zcorrInterval.dimension(2)));
+		final long[] max = zcorrInterval.maxAsLongArray();
+		max[2] = zcorrInterval.min(2) + maxZ - 1;
+
+		// the cost function expects the surface normal (y) to be the last dimension
+		final RandomAccessibleInterval<UnsignedByteType> cost = Views.permute(
+				new ResinCost(filter, gauss, bandSize, minGradient, slopeCorrXRange, slopeCorrBandFactor, maxSlope, minSlope, startThresh, kernelSize).compute(
+						Views.permute(Views.interval(zcorr, zcorrInterval.minAsLongArray(), max), 1, 2),
+						null,
+						new int[] {costSteps[0], costSteps[2], costSteps[1]}),
+				1, 2);
+
+		return Views.interval(
+				Views.extendZero(cost),
+				new FinalInterval(
+						(long)Math.ceil((float)zcorrInterval.dimension(0) / (float)costSteps[0]),
+						(long)Math.ceil((float)zcorrInterval.dimension(1) / (float)costSteps[1]),
+						(long)Math.ceil((float)zcorrInterval.dimension(2) / (float)costSteps[2])));
+	}
+
+	private static Interval getZcorrInterval(Long gridX, Long gridZ, long[] zcorrSize, int[] zcorrBlockSize, int[] costSteps) {
+		long startX = ( gridX * costSteps[0] ) * zcorrBlockSize[0];
+		long startY = 0;
+		long startZ = ( gridZ * costSteps[2] ) * zcorrBlockSize[2];
+		long stopX = ( ( gridX + 1 ) * costSteps[0] ) * zcorrBlockSize[0] - 1;
+		long stopY = zcorrSize[1] - 1;
+		long stopZ = ( ( gridZ + 1 ) * costSteps[2] ) * zcorrBlockSize[2] - 1;
+		return new FinalInterval(
+				new long[]{startX, startY, startZ},
+				new long[]{stopX, stopY, stopZ});
 	}
 
 	@Override
