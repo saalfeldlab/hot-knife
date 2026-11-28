@@ -342,10 +342,14 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 				": band " + (banded - start) + " ms, inpaint " + (inpainted - banded) +
 				" ms, graph cut " + (System.currentTimeMillis() - inpainted) + " ms");
 
+		// the height is where the slice of the cut was sampled
 		final float[] updated = new float[width * height];
 		int k = 0;
-		for (final IntType update : Views.flatIterable(heightFieldUpdate))
-			updated[k] = (float)heights[surface][k++] + (float)(update.get() - 1 - padding);
+		for (final IntType update : Views.flatIterable(heightFieldUpdate)) {
+			for (int i = 0; i < column.length; ++i)
+				column[i] = heights[i][k];
+			updated[k++] = (float)costZ(column, positions, min + update.get() - 1);
+		}
 
 		return inpaintHeightField(
 				Views.translate(ArrayImgs.floats(updated, width, height), mask.min(0), mask.min(1)),
