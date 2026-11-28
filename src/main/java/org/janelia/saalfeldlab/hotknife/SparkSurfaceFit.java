@@ -17,8 +17,6 @@
 package org.janelia.saalfeldlab.hotknife;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -515,8 +513,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
 		final int normalAxis = normalAxis(multiSem);
 
-		/* initialize, as a job with one task so that the fit does not run on the driver */
-		{
+		// initialize, as a job with one task so that the fit does not run on the driver
+		{ // scope to declare variables with duplicate names
 			System.out.println( "Processing scale: " + firstScaleIndex );
 
 			final String n5Path = this.n5Path;
@@ -538,8 +536,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 			updateHeightFields(
 					sc,
-					n5Path, // TODO
-					n5FieldPath, // TODO
+					n5Path,
+					n5FieldPath,
 					inGroup + "/s" + s,
 					outGroup + "/s" + (s + 1),
 					outGroup + "/s" + s,
