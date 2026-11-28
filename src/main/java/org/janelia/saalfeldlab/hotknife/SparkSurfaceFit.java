@@ -224,7 +224,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 	}
 
 
-	private static boolean maskEmpty(final Iterable<UnsignedByteType> mask) {
+	static boolean maskEmpty(final Iterable<UnsignedByteType> mask) {
 
 		for (final UnsignedByteType t : mask)
 			if (t.get() != 0)

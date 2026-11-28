@@ -18,11 +18,14 @@ package org.janelia.saalfeldlab.hotknife;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.util.Collections;
 
 import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.JavaSparkContext;
+import org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit;
 import org.janelia.saalfeldlab.hotknife.surface.CostPyramid;
 import org.janelia.saalfeldlab.hotknife.surface.GradientCost;
+import org.janelia.saalfeldlab.hotknife.surface.HeightField;
 import org.janelia.saalfeldlab.hotknife.surface.SingleSurfaceFit;
 import org.janelia.saalfeldlab.hotknife.util.N5Path;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
@@ -40,7 +43,9 @@ import bdv.viewer.DisplayMode;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.position.FunctionRandomAccessible;
 import net.imglib2.realtransform.AffineTransform3D;
+import net.imglib2.type.numeric.ARGBType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
+import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
@@ -57,7 +62,7 @@ import net.imglib2.view.Views;
  * Only the surface "max" is fitted. Because everything that flattens does so between two surfaces, an empty
  * dataset "min" is written next to it, which reads as the first layer of the volume.
  * <p>
- * {@code --debugMode} computes the cost of one tile in memory instead. It writes
+ * {@code --debugMode} computes the cost of one tile and fits the surface to it in memory instead. It writes
  * nothing and does not use Spark, but it needs a display, so run it locally or with X11 forwarding. The tile is
  * the one given by {@code --debugBlockX} and {@code --debugBlockY}, or the one in the middle of the volume if they
  * are omitted. The tile that contains the full resolution position (x, y) is
@@ -65,7 +70,7 @@ import net.imglib2.view.Views;
  * and the first cost steps.
  * <p>
  * The result is shown in BigDataViewer in the coordinates of the raw data, as sources that shift + their number
- * switches on and off (the cost is on at the start):
+ * switches on and off (the cost and the surface are on at the start):
  * <ol>
  * <li>Input: the raw data of the tile. Check that it is loaded correctly, that no parts are missing and that the
  * intensity range is reasonable.</li>
@@ -78,11 +83,16 @@ import net.imglib2.view.Views;
  * {@code --smoothCost}, and clamped to 0 to 255. The surface goes where the cost is low, so the minima should be
  * at the boundary of the tissue and nowhere else. If the cost is the same everywhere, the input is empty or
  * constant, or the mask excludes everything.</li>
+ * <li>Surface: the surface that fits the cost of this tile. It is close to, but not the same as the surface of
+ * a normal run, which goes through all scale levels and sees the neighboring tiles.</li>
  * </ol>
  *
  * @author Stephan Saalfeld &lt;saalfelds@janelia.hhmi.org&gt;
  */
 public class SparkComputeCostMultiSem {
+
+	/* lateral steps of the first fit of the debug tile, in pixels of cost */
+	private static final int DEBUG_FIT_STEPS = 8;
 
 	@SuppressWarnings("DefaultAnnotationParam")
 	public static class Options extends AbstractOptions implements Serializable {
@@ -225,7 +235,7 @@ public class SparkComputeCostMultiSem {
 
 		logMessage("computeSurfaceFit: entry, n5Path=" + options.outputN5Path + ", outGroup=" + options.surfaceN5Output);
 
-		// multi-sem: no need to permute, thin band, nothing to find outside of the volume
+		// multi-sem: no need to permute
 		final SparkSurfaceFit sparkSurfaceFit = new SparkSurfaceFit(
 				options.outputN5Path,
 				options.outputN5Path,
@@ -237,7 +247,7 @@ public class SparkComputeCostMultiSem {
 				options.surfaceInitMaxDeltaZ,
 				options.finalMaxDeltaZ,
 				2,
-				new SingleSurfaceFit("max", 5, 255));
+				surfaceFit());
 		sparkSurfaceFit.callWithSparkContext(sparkContext, options.getSurfaceBlockSize());
 
 		// everything that flattens does so between two surfaces, the other one is the first layer of the volume
@@ -257,8 +267,13 @@ public class SparkComputeCostMultiSem {
 		return new GradientCost(options.median, options.smoothCost, options.bottomLayerCost);
 	}
 
+	// multi-sem: thin band, nothing to find outside of the volume
+	private static SingleSurfaceFit surfaceFit() {
+		return new SingleSurfaceFit("max", 5, 255);
+	}
+
 	/**
-	 * Debug mode: computes the cost of a single tile in memory and shows it.
+	 * Debug mode: computes the cost and the surface of a single tile in memory and shows them.
 	 */
 	private static void debug(final Options options) {
 
@@ -289,6 +304,7 @@ public class SparkComputeCostMultiSem {
 
 		final GradientCost costFunction = costFunction(options);
 		final RandomAccessibleInterval<UnsignedByteType> cost = costFunction.compute(raw, mask, costSteps);
+		final RandomAccessibleInterval<FloatType> surface = fitTile(cost, options);
 
 		// in the coordinates of the raw data
 		final AffineTransform3D rawTransform = new AffineTransform3D();
@@ -305,6 +321,10 @@ public class SparkComputeCostMultiSem {
 		show(bdv, mask == null ? Views.interval(empty(), cost) : Views.zeroMin(mask), "Mask" + title, mask == null ? costTransform : rawTransform, false);
 		show(bdv, costFunction.derivative(raw, mask, costSteps), "Derivative" + title, costTransform, false);
 		show(bdv, cost, "Cost" + title, costTransform, true);
+		if (surface == null)
+			System.out.println("The cost of the tile is the same everywhere, there is no surface to fit.");
+		show(bdv, surface == null ? Views.interval(empty(), cost) : surfaceVoxels(surface, cost), "Surface" + title, costTransform, true)
+				.setColor(new ARGBType(0xff00ff));
 		bdv.getBdvHandle().getViewerPanel().state().setDisplayMode(DisplayMode.FUSED);
 	}
 
@@ -324,6 +344,76 @@ public class SparkComputeCostMultiSem {
 
 	private static FunctionRandomAccessible<UnsignedByteType> empty() {
 		return new FunctionRandomAccessible<>(3, (position, value) -> value.set(0), UnsignedByteType::new);
+	}
+
+	/**
+	 * @return a volume on the interval of cost that is 255 in the voxel of each column that the surface goes
+	 * through and 0 everywhere else
+	 */
+	private static RandomAccessibleInterval<UnsignedByteType> surfaceVoxels(
+			final RandomAccessibleInterval<FloatType> surface,
+			final RandomAccessibleInterval<UnsignedByteType> cost) {
+
+		// a copy, because the viewer reads from many threads
+		final int width = (int)cost.dimension(0);
+		final float[] heights = new float[width * (int)cost.dimension(1)];
+		int k = 0;
+		for (final FloatType height : Views.flatIterable(surface))
+			heights[k++] = height.get();
+
+		return Views.interval(
+				new FunctionRandomAccessible<>(
+						3,
+						(position, value) -> {
+							final float height = heights[position.getIntPosition(0) + width * position.getIntPosition(1)];
+							value.set(Math.round(height) == position.getIntPosition(2) ? 255 : 0);
+						},
+						UnsignedByteType::new),
+				cost);
+	}
+
+	/**
+	 * Fits the surface of one tile in memory: from scratch on every {@link #DEBUG_FIT_STEPS}-th column, then
+	 * refined on all columns. This is not what {@link SparkSurfaceFit} finds, which goes through all scale levels
+	 * and sees the neighboring tiles.
+	 *
+	 * @param cost the cost of the tile, with the minimum at 0
+	 * @return the height field in pixels of cost, null if no column of the tile has data
+	 */
+	static RandomAccessibleInterval<FloatType> fitTile(
+			final RandomAccessibleInterval<UnsignedByteType> cost,
+			final Options options) {
+
+		final int[] factors = options.getCostSteps(0);
+		final double dzScale = (double)factors[0] / factors[2];
+		final SingleSurfaceFit fit = surfaceFit();
+
+		// ponytail: the column in the middle of each DEBUG_FIT_STEPS x DEBUG_FIT_STEPS columns instead of their
+		// mean, which is what the cost pyramid has; average if the first fit turns out too noisy
+		final long offset = DEBUG_FIT_STEPS / 2;
+		final RandomAccessibleInterval<UnsignedByteType> coarse = Views.subsample(
+				Views.offsetInterval(
+						cost,
+						new long[] {offset, offset, 0},
+						new long[] {cost.dimension(0) - offset, cost.dimension(1) - offset, cost.dimension(2)}),
+				DEBUG_FIT_STEPS, DEBUG_FIT_STEPS, 1);
+		final RandomAccessibleInterval<UnsignedByteType> coarseMask = AbstractSurfaceFit.costMask(coarse);
+		if (SparkSurfaceFit.maskEmpty(Views.iterable(coarseMask)))
+			return null;
+
+		final RandomAccessibleInterval<FloatType> prior = fit.init(
+				coarse,
+				coarseMask,
+				(int)Math.max(1, Math.round(DEBUG_FIT_STEPS * dzScale * options.surfaceInitMaxDeltaZ)),
+				factors[2]).get(0);
+		final double avg = AbstractSurfaceFit.weightedAverage(Views.flatIterable(prior), Views.flatIterable(coarseMask));
+
+		return fit.refine(
+				cost,
+				AbstractSurfaceFit.costMask(cost),
+				Collections.singletonList(new HeightField(prior, avg)),
+				new double[] {DEBUG_FIT_STEPS, DEBUG_FIT_STEPS, 1},
+				(int)Math.max(1, Math.round(dzScale * options.finalMaxDeltaZ))).get(0);
 	}
 
 	public static void main(final String... args) throws IOException {
