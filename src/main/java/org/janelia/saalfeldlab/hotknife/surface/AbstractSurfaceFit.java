@@ -170,13 +170,18 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 			final RandomAccessibleInterval<FloatType> cost,
 			final RandomAccessibleInterval<M> mask) {
 
+		// all slices have the same mask
+		final boolean[] masked = new boolean[(int)Intervals.numElements(mask)];
+		int i = 0;
+		for (final M m : Views.flatIterable(mask))
+			masked[i++] = m.getRealDouble() == 0;
+		final InpaintMasked.Replay inpaint = new InpaintMasked.Replay(masked, (int)mask.dimension(0), (int)mask.dimension(1));
+
 		final ArrayList<ArrayImg<FloatType, FloatArray>> slices = new ArrayList<>();
 		for (long z = cost.min(2); z <= cost.max(2); ++z) {
 			final FloatProcessor fpSlice = Util.materialize(Views.hyperSlice(cost, 2, z));
-			final ArrayImg<FloatType, FloatArray> slice = ArrayImgs.floats((float[])fpSlice.getPixels(), fpSlice.getWidth(), fpSlice.getHeight());
-			maskSlice(slice, mask, new FloatType(Float.NaN));
-			InpaintMasked.run(fpSlice);
-			slices.add(slice);
+			inpaint.run((float[])fpSlice.getPixels());
+			slices.add(ArrayImgs.floats((float[])fpSlice.getPixels(), fpSlice.getWidth(), fpSlice.getHeight()));
 		}
 
 		final long[] min = new long[cost.numDimensions()];
