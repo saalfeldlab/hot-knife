@@ -37,7 +37,7 @@ public class MultiSurfaceFit extends AbstractSurfaceFit {
 			final int minPadding,
 			final Integer outOfBoundsCost) {
 
-		super(minPadding, outOfBoundsCost);
+		super(minPadding, outOfBoundsCost, 0);
 		this.minDistance = minDistance;
 		this.maxDistance = maxDistance;
 	}

@@ -45,14 +45,18 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 
 	private final int minPadding;
 	private final Integer outOfBoundsCost;
+	protected final double costOffset;
 
 	/**
 	 * @param minPadding minimum of half the depth of the band around a prior surface, in pixels of cost
 	 * @param outOfBoundsCost cost outside the volume, null to repeat the border
+	 * @param costOffset the cost at z belongs to the position z + costOffset along the surface normal, in pixels
+	 *     of cost; the height fields are positions
 	 */
-	protected AbstractSurfaceFit(final int minPadding, final Integer outOfBoundsCost) {
+	protected AbstractSurfaceFit(final int minPadding, final Integer outOfBoundsCost, final double costOffset) {
 		this.minPadding = minPadding;
 		this.outOfBoundsCost = outOfBoundsCost;
+		this.costOffset = costOffset;
 	}
 
 	/**
@@ -348,7 +352,7 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 		for (final IntType update : Views.flatIterable(heightFieldUpdate)) {
 			for (int i = 0; i < column.length; ++i)
 				column[i] = heights[i][k];
-			updated[k++] = (float)costZ(column, positions, min + update.get() - 1);
+			updated[k++] = (float)(costZ(column, positions, min + update.get() - 1) + costOffset);
 		}
 
 		return inpaintHeightField(

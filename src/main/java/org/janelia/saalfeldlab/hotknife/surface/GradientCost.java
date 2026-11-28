@@ -11,13 +11,18 @@ import net.imglib2.type.numeric.real.DoubleType;
 /**
  * Cost from the derivative of the raw data along the surface normal: low where the intensity drops from one layer
  * to the next (bright-to-dark only). Used for multi-SEM, where material is bright after inversion and the surface
- * is the last layer with material.
+ * is where the material ends, see {@link #OFFSET}.
  * <p>
  * The last layer has no derivative but a constant cost, which is where the surface ends up if there is no edge.
  * Columns with a masked voxel have the same cost everywhere, which is how the surface fit recognizes columns
  * without data.
  */
 public class GradientCost implements CostFunction {
+
+	/**
+	 * The cost at z is the derivative between z and z + 1, so it belongs to the position z + 0.5.
+	 */
+	public static final double OFFSET = 0.5;
 
 	/* half of the symmetric kernel for sigma = 1, starting at the center */
 	private static final double[] KERNEL = Gauss3.halfkernels(new double[] {1})[0];
@@ -123,7 +128,6 @@ public class GradientCost implements CostFunction {
 					for (int z = 0; z < depth; ++z)
 						filtered[z] = median(column[Math.max(0, z - 1)], column[z], column[Math.min(depth - 1, z + 1)]);
 
-				// TODO: the derivative is offset by 0.5 pixels
 				for (int z = 0; z < nz; ++z) {
 					final int rawZ = z * steps[2];
 					final int derivative = rawZ == depth - 1

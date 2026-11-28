@@ -21,9 +21,10 @@ public class SingleSurfaceFit extends AbstractSurfaceFit {
 	 * @param name of the surface
 	 * @param minPadding see {@link AbstractSurfaceFit#AbstractSurfaceFit}
 	 * @param outOfBoundsCost see {@link AbstractSurfaceFit#AbstractSurfaceFit}
+	 * @param costOffset see {@link AbstractSurfaceFit#AbstractSurfaceFit}
 	 */
-	public SingleSurfaceFit(final String name, final int minPadding, final Integer outOfBoundsCost) {
-		super(minPadding, outOfBoundsCost);
+	public SingleSurfaceFit(final String name, final int minPadding, final Integer outOfBoundsCost, final double costOffset) {
+		super(minPadding, outOfBoundsCost, costOffset);
 		this.name = name;
 	}
 
@@ -49,7 +50,7 @@ public class SingleSurfaceFit extends AbstractSurfaceFit {
 		final long min = cost.min(2);
 		final RandomAccessibleInterval<FloatType> heightField = Converters.convert(
 				extractSurface(inpaintedCost, maxStepSize),
-				(a, b) -> b.setReal(a.get() - 1 + min),
+				(a, b) -> b.setReal(a.get() - 1 + min + costOffset),
 				new FloatType());
 
 		return Collections.singletonList(inpaintHeightField(heightField, mask));
