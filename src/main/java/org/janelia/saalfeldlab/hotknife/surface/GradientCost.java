@@ -3,10 +3,8 @@ package org.janelia.saalfeldlab.hotknife.surface;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.algorithm.gauss3.Gauss3;
-import net.imglib2.converter.Converters;
 import net.imglib2.img.array.ArrayImgs;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.DoubleType;
 
 /**
  * Cost from the derivative of the raw data along the surface normal: low where the intensity drops from one layer
@@ -50,8 +48,8 @@ public class GradientCost implements CostFunction {
 	}
 
 	/**
-	 * First stage of {@link #compute}: 255 - max(0, derivative), with the constant last layer.
-	 * Columns with a masked voxel anywhere along the surface normal are 255 everywhere.
+	 * The cost before it is amplified, smoothed and clamped: 255 - max(0, derivative), with the constant last
+	 * layer. Columns with a masked voxel anywhere along the surface normal are 255 everywhere. For inspection.
 	 */
 	public RandomAccessibleInterval<UnsignedByteType> derivative(
 			final RandomAccessibleInterval<UnsignedByteType> raw,
@@ -61,15 +59,7 @@ public class GradientCost implements CostFunction {
 		return columns(raw, mask, steps, true);
 	}
 
-	/**
-	 * Second stage of {@link #compute}: the derivative is typically between 105 and 255, scale it
-	 * (2.5 brings it back to 105 after a Gauss of {0,0,1}).
-	 */
-	public RandomAccessibleInterval<DoubleType> amplify(final RandomAccessibleInterval<UnsignedByteType> derivative) {
-
-		return Converters.convertRAI(derivative, (i, o) -> o.setReal(amplify(i.get())), new DoubleType());
-	}
-
+	/* the derivative is typically between 105 and 255, scale it (2.5 brings it back to 105 after a Gauss of {0,0,1}) */
 	private static double amplify(final double derivative) {
 		return 255.0 - ((255.0 - derivative) * 4);
 	}
@@ -77,7 +67,7 @@ public class GradientCost implements CostFunction {
 	/**
 	 * All stages, one column of the output at a time. Only the columns that survive the subsampling are read.
 	 *
-	 * @param derivativeOnly stop after the first stage
+	 * @param derivativeOnly stop after the derivative
 	 */
 	private RandomAccessibleInterval<UnsignedByteType> columns(
 			final RandomAccessibleInterval<UnsignedByteType> raw,

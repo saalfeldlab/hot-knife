@@ -24,7 +24,6 @@ import org.apache.spark.api.java.JavaSparkContext;
 import org.janelia.saalfeldlab.hotknife.surface.CostPyramid;
 import org.janelia.saalfeldlab.hotknife.surface.GradientCost;
 import org.janelia.saalfeldlab.hotknife.surface.SingleSurfaceFit;
-import org.janelia.saalfeldlab.hotknife.surface.ViewCost;
 import org.janelia.saalfeldlab.hotknife.util.N5Path;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
 import org.janelia.saalfeldlab.n5.N5Reader;
@@ -33,10 +32,18 @@ import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
 import org.kohsuke.args4j.Option;
 
+import bdv.util.Bdv;
+import bdv.util.BdvFunctions;
+import bdv.util.BdvOptions;
+import bdv.util.BdvStackSource;
+import bdv.viewer.DisplayMode;
 import net.imglib2.RandomAccessibleInterval;
+import net.imglib2.position.FunctionRandomAccessible;
+import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.util.Util;
 import net.imglib2.util.ValuePair;
+import net.imglib2.view.Views;
 
 /**
  * Computes the cost pyramid for the surface of a multi-SEM slab with a {@link GradientCost} and, if
@@ -50,7 +57,28 @@ import net.imglib2.util.ValuePair;
  * Only the surface "max" is fitted. Because everything that flattens does so between two surfaces, an empty
  * dataset "min" is written next to it, which reads as the first layer of the volume.
  * <p>
- * {@code --debugMode} writes nothing and shows the cost of one tile instead, see {@link ViewCost}.
+ * {@code --debugMode} computes the cost of one tile in memory instead. It writes
+ * nothing and does not use Spark, but it needs a display, so run it locally or with X11 forwarding. The tile is
+ * the one given by {@code --debugBlockX} and {@code --debugBlockY}, or the one in the middle of the volume if they
+ * are omitted. The tile that contains the full resolution position (x, y) is
+ * (x / (blockSize[0] * costSteps[0]), y / (blockSize[1] * costSteps[1])), with the block size of the raw dataset
+ * and the first cost steps.
+ * <p>
+ * The result is shown in BigDataViewer in the coordinates of the raw data, as sources that shift + their number
+ * switches on and off (the cost is on at the start):
+ * <ol>
+ * <li>Input: the raw data of the tile. Check that it is loaded correctly, that no parts are missing and that the
+ * intensity range is reasonable.</li>
+ * <li>Mask: 0 is no data, everything else is data. A column with a masked voxel has no data at all. Empty if
+ * there is no mask.</li>
+ * <li>Derivative: 255 minus the bright-to-dark drop of the inverted raw data along the surface normal. The
+ * surface should be a dark band. Noise and imaging artifacts are dark spots elsewhere; {@code --median} reduces
+ * them.</li>
+ * <li>Cost: the derivative with four times the contrast, smoothed along the surface normal with
+ * {@code --smoothCost}, and clamped to 0 to 255. The surface goes where the cost is low, so the minima should be
+ * at the boundary of the tissue and nowhere else. If the cost is the same everywhere, the input is empty or
+ * constant, or the mask excludes everything.</li>
+ * </ol>
  *
  * @author Stephan Saalfeld &lt;saalfelds@janelia.hhmi.org&gt;
  */
@@ -129,13 +157,13 @@ public class SparkComputeCostMultiSem {
 		@Option(name = "--localSparkBindAddress", usage = "specify Spark bind address as localhost")
 		private boolean localSparkBindAddress = false;
 
-		@Option(name = "--debugMode", usage = "enable debug mode to process only specific blocks")
+		@Option(name = "--debugMode", usage = "show the cost and the surface of a single tile instead of computing anything")
 		private boolean debugMode = false;
 
-		@Option(name = "--debugBlockX", usage = "X coordinate of block to process in debug mode (e.g., 53)")
+		@Option(name = "--debugBlockX", usage = "X coordinate of the tile to show in debug mode (e.g., 53), default: the middle")
 		private Long debugBlockX = null;
 
-		@Option(name = "--debugBlockY", usage = "Y coordinate of block to process in debug mode (e.g., 34)")
+		@Option(name = "--debugBlockY", usage = "Y coordinate of the tile to show in debug mode (e.g., 34), default: the middle")
 		private Long debugBlockY = null;
 
 		public Options(final String[] args) {
@@ -230,9 +258,9 @@ public class SparkComputeCostMultiSem {
 	}
 
 	/**
-	 * Debug mode: shows the cost of a single tile instead of computing anything.
+	 * Debug mode: computes the cost of a single tile in memory and shows it.
 	 */
-	private static void viewCost(final Options options) {
+	private static void debug(final Options options) {
 
 		// what the first scale level is computed from
 		final String[] scale = CostPyramid.findScale(
@@ -256,7 +284,46 @@ public class SparkComputeCostMultiSem {
 
 		final ValuePair<RandomAccessibleInterval<UnsignedByteType>, RandomAccessibleInterval<UnsignedByteType>> tile =
 				CostPyramid.openTile(options.n5Path, rawDataset, maskDataset, 2, costSteps, gridCoord);
-		ViewCost.show(tile.getA(), tile.getB(), costFunction(options), costSteps, "[" + gridCoord[0] + "," + gridCoord[1] + "]");
+		final RandomAccessibleInterval<UnsignedByteType> raw = tile.getA();
+		final RandomAccessibleInterval<UnsignedByteType> mask = tile.getB();
+
+		final GradientCost costFunction = costFunction(options);
+		final RandomAccessibleInterval<UnsignedByteType> cost = costFunction.compute(raw, mask, costSteps);
+
+		// in the coordinates of the raw data
+		final AffineTransform3D rawTransform = new AffineTransform3D();
+		rawTransform.translate(raw.min(0), raw.min(1), raw.min(2));
+		final AffineTransform3D costTransform = new AffineTransform3D();
+		costTransform.set(
+				costSteps[0], 0, 0, raw.min(0),
+				0, costSteps[1], 0, raw.min(1),
+				0, 0, costSteps[2], raw.min(2));
+
+		final String title = " [" + gridCoord[0] + "," + gridCoord[1] + "]";
+		final Bdv bdv = show(null, Views.zeroMin(raw), "Input" + title, rawTransform, false);
+		// without a mask, an empty source keeps the numbers of the sources the same
+		show(bdv, mask == null ? Views.interval(empty(), cost) : Views.zeroMin(mask), "Mask" + title, mask == null ? costTransform : rawTransform, false);
+		show(bdv, costFunction.derivative(raw, mask, costSteps), "Derivative" + title, costTransform, false);
+		show(bdv, cost, "Cost" + title, costTransform, true);
+		bdv.getBdvHandle().getViewerPanel().state().setDisplayMode(DisplayMode.FUSED);
+	}
+
+	private static BdvStackSource<UnsignedByteType> show(
+			final Bdv bdv,
+			final RandomAccessibleInterval<UnsignedByteType> img,
+			final String name,
+			final AffineTransform3D transform,
+			final boolean active) {
+
+		final BdvOptions bdvOptions = Bdv.options().sourceTransform(transform);
+		final BdvStackSource<UnsignedByteType> source = BdvFunctions.show(img, name, bdv == null ? bdvOptions : bdvOptions.addTo(bdv));
+		source.setDisplayRange(0, 255);
+		source.setActive(active);
+		return source;
+	}
+
+	private static FunctionRandomAccessible<UnsignedByteType> empty() {
+		return new FunctionRandomAccessible<>(3, (position, value) -> value.set(0), UnsignedByteType::new);
 	}
 
 	public static void main(final String... args) throws IOException {
@@ -267,7 +334,7 @@ public class SparkComputeCostMultiSem {
 			return;
 
 		if (options.debugMode) {
-			viewCost(options);
+			debug(options);
 			return;
 		}
 
