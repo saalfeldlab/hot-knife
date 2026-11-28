@@ -70,7 +70,7 @@ import net.imglib2.view.Views;
  * and the first cost steps.
  * <p>
  * The result is shown in BigDataViewer in the coordinates of the raw data, as sources that shift + their number
- * switches on and off (the cost and the surface are on at the start):
+ * switches on and off (the input and the surface are on at the start):
  * <ol>
  * <li>Input: the raw data of the tile. Check that it is loaded correctly, that no parts are missing and that the
  * intensity range is reasonable.</li>
@@ -317,11 +317,11 @@ public class SparkComputeCostMultiSem {
 				0, 0, costSteps[2], raw.min(2));
 
 		final String title = " [" + gridCoord[0] + "," + gridCoord[1] + "]";
-		final Bdv bdv = show(null, Views.zeroMin(raw), "Input" + title, rawTransform, false);
+		final Bdv bdv = show(null, Views.zeroMin(raw), "Input" + title, rawTransform, true);
 		// without a mask, an empty source keeps the numbers of the sources the same
 		show(bdv, mask == null ? Views.interval(empty(), cost) : Views.zeroMin(mask), "Mask" + title, mask == null ? costTransform : rawTransform, false);
 		show(bdv, costFunction.derivative(raw, mask, costSteps), "Derivative" + title, costTransform, false);
-		show(bdv, cost, "Cost" + title, costTransform, true);
+		show(bdv, cost, "Cost" + title, costTransform, false).setColor(new ARGBType(0x00ff00));
 		if (surface == null)
 			System.out.println("The cost of the tile is the same everywhere, there is no surface to fit.");
 		show(bdv, surface == null ? Views.interval(empty(), cost) : surfaceVoxels(surface, cost), "Surface" + title, costTransform, true)
