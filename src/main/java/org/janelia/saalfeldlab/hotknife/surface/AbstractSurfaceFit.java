@@ -320,9 +320,7 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 					final double lowerValue = lower == upper ? upperValue : value(access, cost, lower);
 					upper = lower + 1;
 					upperValue = value(access, cost, upper);
-					// rounded like the linear interpolation of UnsignedByteType in imglib2, which includes the overflow
-					band[k + width * height * s] =
-							((int)net.imglib2.util.Util.round(lowerValue * (1.0 - w)) + (int)net.imglib2.util.Util.round(upperValue * w)) & 0xff;
+					band[k + width * height * s] = (float)(lowerValue * (1.0 - w) + upperValue * w);
 				}
 			}
 		}
