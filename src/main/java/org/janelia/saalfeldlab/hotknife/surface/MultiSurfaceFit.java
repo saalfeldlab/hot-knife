@@ -3,18 +3,13 @@ package org.janelia.saalfeldlab.hotknife.surface;
 import java.util.Arrays;
 import java.util.List;
 
-import org.janelia.saalfeldlab.hotknife.FlattenTransform;
-
 import de.mpicbg.scf.mincostsurface.MinCostZSurface;
 import net.imglib2.RandomAccessibleInterval;
-import net.imglib2.RealRandomAccessible;
 import net.imglib2.converter.Converters;
 import net.imglib2.img.Img;
-import net.imglib2.realtransform.InvertibleRealTransform;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.integer.IntType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.DoubleType;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.view.Views;
 
@@ -82,12 +77,10 @@ public class MultiSurfaceFit extends AbstractSurfaceFit {
 				: Arrays.asList(heightFields[0], heightFields[1]);
 	}
 
+	/* the inverse of FlattenTransform */
 	@Override
-	protected InvertibleRealTransform flattenTransform(
-			final List<RealRandomAccessible<DoubleType>> priors,
-			final double[] positions) {
-
-		return new FlattenTransform<>(priors.get(0), priors.get(1), positions[0], positions[1]);
+	protected double costZ(final double[] priors, final double[] positions, final double z) {
+		return (z - positions[0]) / (positions[1] - positions[0]) * (priors[1] - priors[0]) + priors[0];
 	}
 
 	/**

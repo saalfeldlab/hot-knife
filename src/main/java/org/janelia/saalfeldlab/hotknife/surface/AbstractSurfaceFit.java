@@ -13,19 +13,15 @@ import de.mpicbg.scf.mincostsurface.MinCostZSurface;
 import ij.process.FloatProcessor;
 import net.imglib2.Cursor;
 import net.imglib2.IterableInterval;
-import net.imglib2.RandomAccessible;
+import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessibleInterval;
-import net.imglib2.RealRandomAccessible;
-import net.imglib2.converter.Converters;
+import net.imglib2.RealRandomAccess;
 import net.imglib2.img.Img;
 import net.imglib2.img.array.ArrayCursor;
 import net.imglib2.img.array.ArrayImg;
 import net.imglib2.img.array.ArrayImgs;
 import net.imglib2.img.basictypeaccess.array.ByteArray;
 import net.imglib2.img.basictypeaccess.array.FloatArray;
-import net.imglib2.interpolation.randomaccess.NLinearInterpolatorFactory;
-import net.imglib2.realtransform.InvertibleRealTransform;
-import net.imglib2.realtransform.RealViews;
 import net.imglib2.type.Type;
 import net.imglib2.type.numeric.NumericType;
 import net.imglib2.type.numeric.RealType;
@@ -60,14 +56,14 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 	}
 
 	/**
-	 * @param priors the prior surfaces as functions of the lateral position in cost, in pixels of cost
-	 * @param positions where to put each of the prior surfaces
-	 * @return transformation from cost to flattened cost, in which prior i is the plane at positions[i]. It must
-	 * not change anything but dimension 2.
+	 * The inverse of flattening, which only moves the cost along the surface normal.
+	 *
+	 * @param priors the prior surfaces at one lateral position, in pixels of cost
+	 * @param positions where each of the prior surfaces is in the flattened cost
+	 * @param z position along the surface normal in the flattened cost
+	 * @return the position in cost that is at z in the flattened cost
 	 */
-	protected abstract InvertibleRealTransform flattenTransform(
-			List<RealRandomAccessible<DoubleType>> priors,
-			double[] positions);
+	protected abstract double costZ(double[] priors, double[] positions, double z);
 
 	@Override
 	public <T extends RealType<T>> List<RandomAccessibleInterval<FloatType>> refine(
@@ -97,25 +93,31 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 			final long padding,
 			final int maxStepSize) {
 
-		final List<RealRandomAccessible<DoubleType>> scaledPriors = new ArrayList<>();
+		final int width = (int)mask.dimension(0);
+		final int height = (int)mask.dimension(1);
+
+		// the prior surfaces in pixels of cost, row by row on the interval of mask
+		final double[][] heights = new double[priors.size()][width * height];
 		final double[] positions = new double[priors.size()];
 		for (int i = 0; i < positions.length; ++i) {
-			scaledPriors.add(
-					Transform.scaleAndShiftHeightField(
-							Transform.scaleAndShiftHeightFieldValues(priors.get(i).heights, scale[2], 0),
-							Arrays.copyOf(scale, 2)));
+			final RealRandomAccess<DoubleType> prior = Transform.scaleAndShiftHeightField(
+					Transform.scaleAndShiftHeightFieldValues(priors.get(i).heights, scale[2], 0),
+					Arrays.copyOf(scale, 2)).realRandomAccess();
+			for (int y = 0, k = 0; y < height; ++y) {
+				prior.setPosition(mask.min(1) + y, 1);
+				for (int x = 0; x < width; ++x, ++k) {
+					prior.setPosition(mask.min(0) + x, 0);
+					heights[i][k] = prior.get().getRealDouble();
+				}
+			}
 			positions[i] = (priors.get(i).avg + 0.5) * scale[2] - 0.5;
 		}
 
-		final RandomAccessible<T> flattenedCost = RealViews.transform(
-				Views.interpolate(
-						outOfBoundsCost == null ? Views.extendBorder(cost) : Views.extendValue(cost, outOfBoundsCost.floatValue()),
-						new NLinearInterpolatorFactory<>()),
-				flattenTransform(scaledPriors, positions));
+		final InpaintMasked.Replay inpaint = inpainting(mask);
 
 		final List<RandomAccessibleInterval<FloatType>> heightFields = new ArrayList<>();
 		for (int i = 0; i < positions.length; ++i)
-			heightFields.add(calculateHeightField(flattenedCost, mask, scaledPriors.get(i), positions[i], padding, maxStepSize));
+			heightFields.add(calculateHeightField(cost, mask, inpaint, heights, positions, i, padding, maxStepSize));
 
 		return heightFields;
 	}
@@ -171,22 +173,27 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 			final RandomAccessibleInterval<M> mask) {
 
 		// all slices have the same mask
-		final boolean[] masked = new boolean[(int)Intervals.numElements(mask)];
-		int i = 0;
-		for (final M m : Views.flatIterable(mask))
-			masked[i++] = m.getRealDouble() == 0;
-		final InpaintMasked.Replay inpaint = new InpaintMasked.Replay(masked, (int)mask.dimension(0), (int)mask.dimension(1));
+		final InpaintMasked.Replay inpaint = inpainting(mask);
 
 		final ArrayList<ArrayImg<FloatType, FloatArray>> slices = new ArrayList<>();
 		for (long z = cost.min(2); z <= cost.max(2); ++z) {
 			final FloatProcessor fpSlice = Util.materialize(Views.hyperSlice(cost, 2, z));
-			inpaint.run((float[])fpSlice.getPixels());
+			inpaint.run((float[])fpSlice.getPixels(), 0);
 			slices.add(ArrayImgs.floats((float[])fpSlice.getPixels(), fpSlice.getWidth(), fpSlice.getHeight()));
 		}
 
 		final long[] min = new long[cost.numDimensions()];
 		cost.min(min);
 		return Views.translate(Views.stack(slices), min);
+	}
+
+	private static <M extends RealType<M>> InpaintMasked.Replay inpainting(final RandomAccessibleInterval<M> mask) {
+
+		final boolean[] masked = new boolean[(int)Intervals.numElements(mask)];
+		int i = 0;
+		for (final M m : Views.flatIterable(mask))
+			masked[i++] = m.getRealDouble() == 0;
+		return new InpaintMasked.Replay(masked, (int)mask.dimension(0), (int)mask.dimension(1));
 	}
 
 	public static <M extends RealType<M>> RandomAccessibleInterval<FloatType> inpaintHeightField(
@@ -267,55 +274,89 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 	}
 
 	/**
-	 * Cut a band around a flattened prior surface and add the surface found in the band to the prior.
+	 * Flatten a band of cost around a prior surface, cut it, and add the surface found in the band to the prior.
 	 *
-	 * @param flattenedCost cost in which the prior surface is the plane at position
+	 * @param cost covers the interval of mask
 	 * @param mask serves as both mask and target interval (don't forget the offsets)
-	 * @param prior the prior surface, in pixels of cost
-	 * @param position of the flattened prior surface
+	 * @param inpaint fills the masked columns
+	 * @param heights the prior surfaces in pixels of cost, row by row on the interval of mask
+	 * @param positions of the flattened prior surfaces
+	 * @param surface index of the prior surface to update
 	 * @param padding half the depth of the band
 	 */
-	private static <T extends RealType<T>, M extends RealType<M>> RandomAccessibleInterval<FloatType> calculateHeightField(
-			final RandomAccessible<T> flattenedCost,
+	private <T extends RealType<T>, M extends RealType<M>> RandomAccessibleInterval<FloatType> calculateHeightField(
+			final RandomAccessibleInterval<T> cost,
 			final RandomAccessibleInterval<M> mask,
-			final RealRandomAccessible<DoubleType> prior,
-			final double position,
+			final InpaintMasked.Replay inpaint,
+			final double[][] heights,
+			final double[] positions,
+			final int surface,
 			final long padding,
 			final int maxStepSize) {
 
-		final long min = (long)Math.floor(position - padding);
+		final int width = (int)mask.dimension(0);
+		final int height = (int)mask.dimension(1);
+		final int depth = (int)(padding * 2);
+		final long min = (long)Math.floor(positions[surface] - padding);
 
-		final RandomAccessibleInterval<T> band = Views.interval(
-				flattenedCost,
-				new long[] {mask.min(0), mask.min(1), min},
-				new long[] {mask.max(0), mask.max(1), min + padding * 2 - 1});
+		// the band, slice by slice: linear interpolation of each column of cost at the positions of the slices
+		final float[] band = new float[width * height * depth];
+		final RandomAccess<T> access = cost.randomAccess(cost);
+		final double[] column = new double[heights.length];
+		for (int y = 0, k = 0; y < height; ++y) {
+			access.setPosition(mask.min(1) + y, 1);
+			for (int x = 0; x < width; ++x, ++k) {
+				access.setPosition(mask.min(0) + x, 0);
+				for (int i = 0; i < column.length; ++i)
+					column[i] = heights[i][k];
 
-		final RandomAccessibleInterval<FloatType> inpaintedBand = inpaintCost(
-				Converters.convert(
-						band,
-						(a, b) -> b.set(a.getRealFloat()),
-						new FloatType()),
-				mask);
+				// the upper value of one slice is the lower value of the next if the slices are one pixel apart
+				long upper = Long.MIN_VALUE;
+				double upperValue = 0;
+				for (int s = 0; s < depth; ++s) {
+					final double z = costZ(column, positions, min + s);
+					final long lower = z < 0 ? (long)z - 1 : (long)z;
+					final double w = z - lower;
+					final double lowerValue = lower == upper ? upperValue : value(access, cost, lower);
+					upper = lower + 1;
+					upperValue = value(access, cost, upper);
+					// rounded like the linear interpolation of UnsignedByteType in imglib2, which includes the overflow
+					band[k + width * height * s] =
+							((int)net.imglib2.util.Util.round(lowerValue * (1.0 - w)) + (int)net.imglib2.util.Util.round(upperValue * w)) & 0xff;
+				}
+			}
+		}
 
-		final RandomAccessibleInterval<IntType> heightFieldUpdate = extractSurface(inpaintedBand, maxStepSize);
+		for (int s = 0; s < depth; ++s)
+			inpaint.run(band, width * height * s);
+
+		final RandomAccessibleInterval<IntType> heightFieldUpdate = extractSurface(
+				Views.translate(ArrayImgs.floats(band, width, height, depth), mask.min(0), mask.min(1), min),
+				maxStepSize);
 
 		System.out.println("height field update " + net.imglib2.util.Util.printInterval(heightFieldUpdate));
 
-		final RandomAccessibleInterval<DoubleType> relativeUpdate = Converters.convert(
-				heightFieldUpdate,
-				(a, b) -> b.setReal(a.get() - 1 - padding),
-				new DoubleType());
+		final float[] updated = new float[width * height];
+		int k = 0;
+		for (final IntType update : Views.flatIterable(heightFieldUpdate))
+			updated[k] = (float)heights[surface][k++] + (float)(update.get() - 1 - padding);
 
-		final RandomAccessibleInterval<FloatType> updated = Converters.convert(
-			Views.collapseReal(
-					Views.stack(
-						Views.interval(
-								Views.raster(prior),
-								heightFieldUpdate),
-						relativeUpdate)),
-			(a, b) -> b.set(a.get(0).getRealFloat() + a.get(1).getRealFloat()),
-			new FloatType());
+		return inpaintHeightField(
+				Views.translate(ArrayImgs.floats(updated, width, height), mask.min(0), mask.min(1)),
+				mask);
+	}
 
-		return inpaintHeightField(updated, mask);
+	/**
+	 * @return the cost at z in the column of access, with the out-of-bounds rule of this fit
+	 */
+	private <T extends RealType<T>> double value(final RandomAccess<T> access, final RandomAccessibleInterval<T> cost, final long z) {
+
+		if (z >= cost.min(2) && z <= cost.max(2))
+			access.setPosition(z, 2);
+		else if (outOfBoundsCost != null)
+			return outOfBoundsCost;
+		else
+			access.setPosition(Math.max(cost.min(2), Math.min(cost.max(2), z)), 2);
+		return access.get().getRealDouble();
 	}
 }

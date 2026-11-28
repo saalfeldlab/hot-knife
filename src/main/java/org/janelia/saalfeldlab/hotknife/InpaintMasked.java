@@ -399,11 +399,12 @@ public class InpaintMasked implements Callable<Void> {
 
 		/**
 		 * @param image the pixels row by row, the masked ones are overwritten
+		 * @param offset index of the first pixel in image
 		 */
-		public void run(final float[] image) {
+		public void run(final float[] image, final int offset) {
 
 			for (int k = 0; k < pixels.length; ++k) {
-				final int i = pixels[k];
+				final int i = offset + pixels[k];
 				float s = 0;
 				float n = 0;
 				for (int j = 0; j < 8; ++j) {

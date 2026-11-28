@@ -3,15 +3,10 @@ package org.janelia.saalfeldlab.hotknife.surface;
 import java.util.Collections;
 import java.util.List;
 
-import org.janelia.saalfeldlab.hotknife.HeightFieldTransform;
-
 import net.imglib2.RandomAccessibleInterval;
-import net.imglib2.RealRandomAccessible;
 import net.imglib2.converter.Converters;
-import net.imglib2.realtransform.InvertibleRealTransform;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.DoubleType;
 import net.imglib2.type.numeric.real.FloatType;
 
 /**
@@ -61,10 +56,7 @@ public class SingleSurfaceFit extends AbstractSurfaceFit {
 	}
 
 	@Override
-	protected InvertibleRealTransform flattenTransform(
-			final List<RealRandomAccessible<DoubleType>> priors,
-			final double[] positions) {
-
-		return new HeightFieldTransform<>(priors.get(0), positions[0]);
+	protected double costZ(final double[] priors, final double[] positions, final double z) {
+		return z - positions[0] + priors[0];
 	}
 }
