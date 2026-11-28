@@ -1,10 +1,15 @@
 package org.janelia.saalfeldlab.hotknife;
 
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 import org.apache.spark.SparkConf;
@@ -21,6 +26,10 @@ import static org.janelia.saalfeldlab.hotknife.util.Util.logMessage;
 /**
  * Runs {@link SparkComputeCostMultiSem} for a list of multi-SEM slabs in one Spark context, with the same fixed
  * parameters for every slab. The datasets of a slab follow from its raw name, see {@link RawStack}.
+ * <p>
+ * {@code --parallelStacks} slabs are processed at the same time, each in its own thread on the driver that submits
+ * one job after the other. The messages of the driver start with the raw name of the slab. If one slab fails, the
+ * jobs of the others are cancelled.
  */
 public class SparkComputeCostMultiSemBatch
 {
@@ -36,6 +45,10 @@ public class SparkComputeCostMultiSemBatch
                 required = true,
                 usage = "Raw names for dataset(s), repeat for multiple datasets e.g. --raw w61_s079_r00 --raw w61_s080_r00 ...")
         private List<String> rawNameList = new ArrayList<>();
+
+        @Option(name = "--parallelStacks",
+                usage = "Number of datasets to process at the same time")
+        private int parallelStacks = 1;
 
         public BatchOptions(final String[] args) {
             final CmdLineParser parser = new CmdLineParser(this);
@@ -65,26 +78,51 @@ public class SparkComputeCostMultiSemBatch
                                                                                         rawStacks);
         final SparkConf conf = new SparkConf().setAppName("SparkComputeCostMultiSemBatch");
 
+        // prefix what the thread of a stack and the threads it starts print on the driver
+        final InheritableThreadLocal<String> logPrefix = new InheritableThreadLocal<>();
+        System.setOut(new PrintStream(System.out, true) {
+            @Override
+            public void println(final String message) {
+                final String prefix = logPrefix.get();
+                super.println(prefix == null ? message : prefix + message);
+            }
+        });
+
+        final ExecutorService threads = Executors.newFixedThreadPool(batchOptions.parallelStacks);
         try (final JavaSparkContext sparkContext = new JavaSparkContext(conf)) {
 
+            final ExecutorCompletionService<Void> stacks = new ExecutorCompletionService<>(threads);
             for (int i = 0; i < rawStacks.size(); i++) {
 
                 final RawStack rawStack = rawStacks.get(i);
                 final String[] rawStackArgs = listOfArgsForEachRawStack.get(i);
 
-                logMessage(SparkComputeCostMultiSemBatch.class.getName(),
-                           "process " + rawStack.getRawStack() + " with args " + Arrays.toString(rawStackArgs));
-
-                final SparkComputeCostMultiSem.Options stackOptions = new SparkComputeCostMultiSem.Options(rawStackArgs);
-
-                if (stackOptions.parsedSuccessfully) {
-                    SparkComputeCostMultiSem.computeCostAndSurfaceFit(stackOptions, sparkContext);
-                } else {
+                stacks.submit(() -> {
+                    logPrefix.set("[" + rawStack.getRawStack() + "] ");
                     logMessage(SparkComputeCostMultiSemBatch.class.getName(),
-                               "failed to parse args");
-                }
+                               "process " + rawStack.getRawStack() + " with args " + Arrays.toString(rawStackArgs));
 
+                    final SparkComputeCostMultiSem.Options stackOptions = new SparkComputeCostMultiSem.Options(rawStackArgs);
+                    if (! stackOptions.parsedSuccessfully) {
+                        throw new IllegalArgumentException("failed to parse args for " + rawStack.getRawStack());
+                    }
+                    SparkComputeCostMultiSem.computeCostAndSurfaceFit(stackOptions, sparkContext);
+                    return null;
+                });
             }
+
+            // fail fast: the first stack that fails stops the others
+            try {
+                for (int i = 0; i < rawStacks.size(); i++) {
+                    stacks.take().get();
+                }
+            } catch (final ExecutionException e) {
+                threads.shutdownNow();
+                sparkContext.cancelAllJobs();
+                throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+            }
+        } finally {
+            threads.shutdown();
         }
     }
 
