@@ -139,7 +139,7 @@ public class SparkComputeCostMultiSem {
 		@Option(name = "--smoothCost", usage = "smoothes cost in z (s=1.0)")
 		private boolean smoothCost = false;
 
-		@Option(name = "--surfaceN5Output", usage = "N5 output group for surface heighfields, e.g. /heightfields/Sec39/v1_acquire_trimmed_sp1, omit to skip surface fit")
+		@Option(name = "--surfaceN5Output", usage = "N5 output group for surface heightfields, e.g. /heightfields/Sec39/v1_acquire_trimmed_sp1, omit to skip surface fit")
 		private String surfaceN5Output = null;
 
 		@Option(name = "--surfaceFirstScale", usage = "initial scale index, e.g. 8")
@@ -267,7 +267,7 @@ public class SparkComputeCostMultiSem {
 		return new GradientCost(options.median, options.smoothCost, options.bottomLayerCost);
 	}
 
-	// multi-sem: thin band, nothing to find outside of the volume
+	// multi-sem: thin band, nothing to find outside the volume
 	private static SingleSurfaceFit surfaceFit() {
 		return new SingleSurfaceFit("max", 5, 255);
 	}
@@ -289,12 +289,13 @@ public class SparkComputeCostMultiSem {
 		if (options.debugBlockX != null && options.debugBlockY != null) {
 			gridCoord = new long[] {options.debugBlockX, options.debugBlockY};
 		} else {
-			final N5Reader n5 = N5Util.createN5Reader(options.n5Path);
-			final int[] blockSize = n5.getAttribute(rawDataset, "blockSize", int[].class);
-			final long[] size = n5.getAttribute(rawDataset, "dimensions", long[].class);
-			gridCoord = new long[] {
-					(long)Math.ceil(size[0] / costSteps[0] / (float)blockSize[0]) / 2,
-					(long)Math.ceil(size[1] / costSteps[1] / (float)blockSize[1]) / 2};
+			try (final N5Reader n5 = N5Util.createN5Reader(options.n5Path)) {
+				final int[] blockSize = n5.getAttribute(rawDataset, "blockSize", int[].class);
+				final long[] size = n5.getAttribute(rawDataset, "dimensions", long[].class);
+				gridCoord = new long[]{
+						(long) Math.ceil((float) size[0] / costSteps[0] / blockSize[0]) / 2,
+						(long) Math.ceil((float) size[1] / costSteps[1] / blockSize[1]) / 2};
+			}
 		}
 
 		final ValuePair<RandomAccessibleInterval<UnsignedByteType>, RandomAccessibleInterval<UnsignedByteType>> tile =

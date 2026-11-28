@@ -167,7 +167,7 @@ public class GradientCost implements CostFunction {
 	}
 
 	/**
-	 * Gauss (sigma = 1) of a column at z, with 255 outside of the column. The terms are added in the order of the
+	 * Gauss (sigma = 1) of a column at z, with 255 outside the column. The terms are added in the order of the
 	 * line convolver of {@link Gauss3}, so that the result is the same to the last bit.
 	 */
 	private static double smooth(final double[] column, final int z) {

@@ -11,7 +11,7 @@ import net.imglib2.type.numeric.real.FloatType;
 /**
  * Finds one or more surfaces as minimum-cost height fields in a cost volume, coarse to fine: {@link #init} on a
  * coarse scale, then {@link #refine} with the result of the previous scale on each finer scale.
- *
+ * <p>
  * Implementations work in memory on what they are given and know nothing about containers, axis order or Spark;
  * the caller permutes the cost such that the surface normal is dimension 2.
  */

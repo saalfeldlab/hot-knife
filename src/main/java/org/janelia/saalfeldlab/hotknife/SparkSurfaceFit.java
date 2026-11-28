@@ -35,7 +35,6 @@ import org.janelia.saalfeldlab.hotknife.surface.MultiSurfaceFit;
 import org.janelia.saalfeldlab.hotknife.surface.SurfaceFit;
 import org.janelia.saalfeldlab.hotknife.util.Grid;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
-import org.janelia.saalfeldlab.hotknife.util.Util;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.DatasetAttributes;
 import org.janelia.saalfeldlab.n5.GzipCompression;
@@ -241,7 +240,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 * @param scale size of a pixel of priors in pixels of cost, per dimension
 	 * @param n5Field n5 container for the output height fields
 	 * @param heightFieldGroupOutput output height field group
-	 * @param blockMinOut 2D min coordinates of the out put block
+	 * @param blockMinOut 2D min coordinates of the output block
 	 * @param blockSizeOut 2D size of the output block
 	 * @param blockPadding 2D padding of the output block for processing
 	 * @param maxStepSize maximum z step size for surface update in output space
@@ -349,8 +348,6 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 * @param maxDeltaZ maximum slope of the surfaces in original pixels
 	 * @param normalAxis dimension of the cost along which the surfaces are found (1 or 2)
 	 * @param fit how to update the height fields
-	 *
-	 * @throws IOException if something goes wrong with the n5 containers
 	 */
 	public static void updateHeightFields(
 			final JavaSparkContext sc,
@@ -363,7 +360,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final long[] blockPadding,
 			final double maxDeltaZ,
 			final int normalAxis,
-			final SurfaceFit fit ) throws IOException {
+			final SurfaceFit fit ) {
 
         final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
         final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
@@ -465,6 +462,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 		for (int i = 0; i < sumAvgs.length; ++i)
 			n5Field.setAttribute(heightFieldGroupOutput + "/" + names.get(i), "avg", sumAvgs[i][0] / sumAvgs[i][1]);
+
+		n5Cost.close();
+		n5Field.close();
 	}
 
 
@@ -481,15 +481,6 @@ public class SparkSurfaceFit implements Callable<Void>{
 		sc.close();
 
 		return null;
-	}
-
-	// TODO: this should not be here, but is private in n5-utils
-	public static boolean isZarr(final String containerPath) {
-
-		return containerPath.toLowerCase().endsWith(".zarr") ||
-				(Files.isDirectory(Paths.get(containerPath)) &&
-						(Files.isRegularFile(Paths.get(containerPath, ".zarray")) ||
-								Files.isRegularFile(Paths.get(containerPath, ".zgroup"))));
 	}
 
 	/**
@@ -515,14 +506,11 @@ public class SparkSurfaceFit implements Callable<Void>{
 		}
 	}
 
-	public void callWithSparkContext(final JavaSparkContext sc)
-			throws IOException {
+	public void callWithSparkContext(final JavaSparkContext sc) {
 		callWithSparkContext(sc, new long[] {1024, 1024});
 	}
 
-	public void callWithSparkContext(final JavaSparkContext sc,
-									 final long[] blockSize)
-			throws IOException {
+	public void callWithSparkContext(final JavaSparkContext sc, final long[] blockSize) {
 
 		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
 		final int normalAxis = normalAxis(multiSem);
@@ -611,9 +599,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 		}
 	}
 
-	public static final void main(final String... args) throws IOException, InterruptedException, ExecutionException {
+	public static void main(final String... args) throws IOException, InterruptedException, ExecutionException {
 
-		CommandLine.call(new SparkSurfaceFit(), args);
+		new CommandLine(new SparkSurfaceFit()).execute(args);
 	}
 }
 

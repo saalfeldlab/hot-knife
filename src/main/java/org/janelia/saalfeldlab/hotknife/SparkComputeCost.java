@@ -41,7 +41,6 @@ import org.kohsuke.args4j.Option;
  */
 public class SparkComputeCost {
 
-	@SuppressWarnings("serial")
 	public static class Options extends AbstractOptions implements Serializable {
 
 		@Option(name = "--inputN5Path", required = true, usage = "input N5 path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
@@ -73,37 +72,37 @@ public class SparkComputeCost {
 		};
 		private int[][] costSteps;
 
-		@Option(name = "--bandSize", required = false, usage = "Band size for computing distribution of resin")
+		@Option(name = "--bandSize", usage = "Band size for computing distribution of resin")
 		private int bandSize = 20;
 
-		@Option(name = "--minGradient", required = false, usage = "Minimum gradient is an upper limit on gradient magnitude")
+		@Option(name = "--minGradient", usage = "Minimum gradient is an upper limit on gradient magnitude")
 		private int minGradient = 20;
 
-		@Option(name = "--slopeCorrXRange", required = false, usage = "The width of the band (along x-axis) for computing slope correction")
+		@Option(name = "--slopeCorrXRange", usage = "The width of the band (along x-axis) for computing slope correction")
     	private int slopeCorrXRange = 10;
 
-		@Option(name = "--slopeCorrBandFactor", required = false, usage = "Factor (times band size) for requiring the start of tissue")
+		@Option(name = "--slopeCorrBandFactor", usage = "Factor (times band size) for requiring the start of tissue")
     	private float slopeCorrBandFactor = 3.5f;
 
-		@Option(name = "--maxSlope", required = false, usage = "Max slope of for slope correction")
+		@Option(name = "--maxSlope", usage = "Max slope of for slope correction")
 		private float maxSlope = 0.04f;
 
-		@Option(name = "--minSlope", required = false, usage = "Min slope of for slope correction")
+		@Option(name = "--minSlope", usage = "Min slope of for slope correction")
 		private float minSlope = 0;
 
-		@Option(name = "--startThresh", required = false, usage = "Start threshold for detecting the start of the band region")
+		@Option(name = "--startThresh", usage = "Start threshold for detecting the start of the band region")
 		private int startThresh = 50;
 
-		@Option(name = "--kernelSize", required = false, usage = "Kernel size used for computing gradient used in cost stats calculation")
+		@Option(name = "--kernelSize", usage = "Kernel size used for computing gradient used in cost stats calculation")
     	private int kernelSize = 5;// for valsCount
 
-		@Option(name = "--normalizeImage", required = false, usage = "uses contrast normalization and median before cost computation")
+		@Option(name = "--normalizeImage", usage = "uses contrast normalization and median before cost computation")
 		private boolean normalizeImage = false;
 
-		@Option(name = "--downsampleCostX", required = false, usage = "properly downsamples cost according to the cost step size (e.g. 6)")
+		@Option(name = "--downsampleCostX", usage = "properly downsamples cost according to the cost step size (e.g. 6)")
 		private boolean downsampleCostX = false;
 
-		@Option(name = "--surfaceN5Output", usage = "N5 output group for surface heighfields, e.g. /heightfields/Sec39/v1_acquire_trimmed_sp1, omit to skip surface fit")
+		@Option(name = "--surfaceN5Output", usage = "N5 output group for surface heightfields, e.g. /heightfields/Sec39/v1_acquire_trimmed_sp1, omit to skip surface fit")
 		private String surfaceN5Output = null;
 
 		@Option(name = "--surfaceFirstScale", usage = "initial scale index, e.g. 8")
@@ -181,7 +180,7 @@ public class SparkComputeCost {
 			final Options options) throws IOException {
 
 		if (options.surfaceN5Output != null) {
-			// FIB-SEM: the surface normal is y, wide band, the border of the cost is repeated outside of the volume
+			// FIB-SEM: the surface normal is y, wideband, the border of the cost is repeated outside the volume
 			final SparkSurfaceFit sparkSurfaceFit = new SparkSurfaceFit(
 					options.outputN5Path,
 					options.outputN5Path,
@@ -198,7 +197,7 @@ public class SparkComputeCost {
 		}
 	}
 
-	public static final void main(final String... args) throws IOException {
+	public static void main(final String... args) throws IOException {
 
 		final Options options = new Options(args);
 

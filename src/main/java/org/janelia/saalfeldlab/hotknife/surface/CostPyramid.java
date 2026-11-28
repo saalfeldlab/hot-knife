@@ -223,7 +223,7 @@ public class CostPyramid {
 	 * @param gridCoord position of the tile in the grid of cost blocks, in the two lateral dimensions
 	 *
 	 * @return the raw data (A) and the mask (B, null if there is none) of one tile as a {@link CostFunction}
-	 * expects them, i.e. with the surface normal as dimension 2. Zero outside of the volume.
+	 * expects them, i.e. with the surface normal as dimension 2. Zero outside the volume.
 	 */
 	public static ValuePair<RandomAccessibleInterval<UnsignedByteType>, RandomAccessibleInterval<UnsignedByteType>> openTile(
 			final String n5Path,

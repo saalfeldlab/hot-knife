@@ -29,7 +29,7 @@ import static org.janelia.saalfeldlab.hotknife.util.Util.logMessage;
  * <p>
  * {@code --parallelStacks} slabs are processed at the same time, each in its own thread on the driver that submits
  * one job after the other. The messages of the driver start with the raw name of the slab. If one slab fails, the
- * jobs of the others are cancelled.
+ * jobs of the others are canceled.
  */
 public class SparkComputeCostMultiSemBatch
 {
