@@ -299,6 +299,8 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 		final int depth = (int)(padding * 2);
 		final long min = (long)Math.floor(positions[surface] - padding);
 
+		final long start = System.currentTimeMillis();
+
 		// the band, slice by slice: linear interpolation of each column of cost at the positions of the slices
 		final float[] band = new float[width * height * depth];
 		final RandomAccess<T> access = cost.randomAccess(cost);
@@ -325,14 +327,20 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 			}
 		}
 
+		final long banded = System.currentTimeMillis();
+
 		for (int s = 0; s < depth; ++s)
 			inpaint.run(band, width * height * s);
+
+		final long inpainted = System.currentTimeMillis();
 
 		final RandomAccessibleInterval<IntType> heightFieldUpdate = extractSurface(
 				Views.translate(ArrayImgs.floats(band, width, height, depth), mask.min(0), mask.min(1), min),
 				maxStepSize);
 
-		System.out.println("height field update " + net.imglib2.util.Util.printInterval(heightFieldUpdate));
+		System.out.println("height field update " + net.imglib2.util.Util.printInterval(heightFieldUpdate) +
+				": band " + (banded - start) + " ms, inpaint " + (inpainted - banded) +
+				" ms, graph cut " + (System.currentTimeMillis() - inpainted) + " ms");
 
 		final float[] updated = new float[width * height];
 		int k = 0;

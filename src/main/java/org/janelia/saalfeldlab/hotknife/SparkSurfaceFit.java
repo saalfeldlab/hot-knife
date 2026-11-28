@@ -260,6 +260,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final int maxStepSize,
 			final SurfaceFit fit ) {
 
+		final long start = System.currentTimeMillis();
+
 		final long[] blockMin = new long[blockMinOut.length];
 		Arrays.setAll(
 				blockMin,
@@ -293,7 +295,12 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 		System.out.println("mask " + net.imglib2.util.Util.printInterval(mask));
 
+		// the mask needs all of the cost, so the cost is read by now
+		final long read = System.currentTimeMillis();
+
 		final List<RandomAccessibleInterval<FloatType>> fields = fit.refine(cost, mask, priors, scale, maxStepSize);
+
+		final long fitted = System.currentTimeMillis();
 
 		final FinalInterval cropInterval = new FinalInterval(
 				blockMinOut,
@@ -319,6 +326,10 @@ public class SparkSurfaceFit implements Callable<Void>{
 					Views.flatIterable(fieldOut),
 					Views.flatIterable(mask));
 		}
+
+		System.out.println("block " + Arrays.toString(blockMinOut) + ": read and mask " + (read - start) +
+				" ms, fit " + (fitted - read) + " ms, write " + (System.currentTimeMillis() - fitted) + " ms");
+
 		return sums;
 	}
 
@@ -533,11 +544,13 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 			System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
 
+			final long start = System.currentTimeMillis();
 			final List<RandomAccessibleInterval<FloatType>> heightFields = fit.init(
 					cost,
 					mask,
 					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
 					downsamplingFactors[2]);
+			System.out.println("fit from scratch: " + (System.currentTimeMillis() - start) + " ms");
 
 			final String groupName = outGroup + "/s" + firstScaleIndex;
 			n5Writer.createGroup(groupName);
