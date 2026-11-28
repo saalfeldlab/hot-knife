@@ -235,39 +235,30 @@ public class SparkSurfaceFit implements Callable<Void>{
 	/**
 	 * Update the height fields for a block.
 	 *
-	 * @param n5CostPath n5 container for cost, input only
-	 * @param n5FieldPath n5 container for height fields, both in put and output
-	 * @param costDataset
-	 * @param heightFieldGroup input height field group
+	 * @param fullCost the cost with the surface normal as dimension 2
+	 * @param priors the height fields to start from
+	 * @param scale size of a pixel of priors in pixels of cost, per dimension
+	 * @param n5Field n5 container for the output height fields
 	 * @param heightFieldGroupOutput output height field group
 	 * @param blockMinOut 2D min coordinates of the out put block
 	 * @param blockSizeOut 2D size of the output block
 	 * @param blockPadding 2D padding of the output block for processing
 	 * @param maxStepSize maximum z step size for surface update in output space
-	 * @param normalAxis dimension of the cost along which the surfaces are found (1 or 2)
 	 * @param fit how to update the height fields
 	 *
 	 * @return value and weight sums of the updated height fields (can be all 0 if everything is masked)
-	 *
-	 * @throws IOException if something goes wrong with the n5 containers
 	 */
 	public static double[][] processBlock(
-			final String n5CostPath,
-			final String n5FieldPath,
-			final String costDataset,
-			final String heightFieldGroup,
+			final RandomAccessibleInterval<UnsignedByteType> fullCost,
+			final List<HeightField> priors,
+			final double[] scale,
+			final N5Writer n5Field,
 			final String heightFieldGroupOutput,
 			final long[] blockMinOut,
 			final long[] blockSizeOut,
 			final long[] blockPadding,
 			final int maxStepSize,
-			final int normalAxis,
-			final SurfaceFit fit ) throws IOException {
-
-		final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
-		final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
-
-		final RandomAccessibleInterval<UnsignedByteType> fullCost = normalLast(wrap( N5Utils.open(n5Cost, costDataset) ), normalAxis);
+			final SurfaceFit fit ) {
 
 		final long[] blockMin = new long[blockMinOut.length];
 		Arrays.setAll(
@@ -300,19 +291,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 		if (maskEmpty(Views.iterable(mask)))
 			return new double[names.size()][2];
 
-		final double[] downsamplingFactors = normalLast(n5Cost.getAttribute(costDataset, "downsamplingFactors", double[].class), normalAxis);
-		final double[] downsamplingHeightField = n5Field.getAttribute(heightFieldGroup, "downsamplingFactors", double[].class);
-		final double[] scale = new double[] {
-				downsamplingHeightField[0] / downsamplingFactors[0],
-				downsamplingHeightField[1] / downsamplingFactors[1],
-				downsamplingHeightField[2] / downsamplingFactors[2]};
-
-		System.out.println("scale " + Arrays.toString(scale));
 		System.out.println("mask " + net.imglib2.util.Util.printInterval(mask));
-
-		final List<HeightField> priors = new ArrayList<>();
-		for (final String name : names)
-			priors.add(HeightField.open(n5Field, heightFieldGroup + "/" + name));
 
 		final List<RandomAccessibleInterval<FloatType>> fields = fit.refine(cost, mask, priors, scale, maxStepSize);
 
@@ -345,7 +324,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 
 	/**
-	 * Update the height fields by splitting into blocks.
+	 * Update the height fields by splitting into blocks. The containers, the cost and the prior height fields are
+	 * opened once per partition.
 	 *
 	 * @param n5CostPath n5 container for cost, input only
 	 * @param n5FieldPath n5 container for height fields, both in put and output
@@ -398,6 +378,22 @@ public class SparkSurfaceFit implements Callable<Void>{
 		System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
 		System.out.println("max step size " + maxStepSize);
 
+		final double[] downsamplingHeightField = n5Field.getAttribute(heightFieldGroup, "downsamplingFactors", double[].class);
+		final double[] scale = new double[] {
+				downsamplingHeightField[0] / downsamplingFactors[0],
+				downsamplingHeightField[1] / downsamplingFactors[1],
+				downsamplingHeightField[2] / downsamplingFactors[2]};
+		System.out.println("scale " + Arrays.toString(scale));
+
+		// a block needs the chunks of cost that it overlaps, over the full extent of the surface normal
+		final DatasetAttributes costAttributes = n5Cost.getDatasetAttributes(costDataset);
+		final int[] chunkSize = costAttributes.getBlockSize();
+		final int chunksPerBlock =
+				(int)((blockSizeOut[0] + 2 * blockPadding[0] - 1) / chunkSize[0] + 2) *
+				(int)((blockSizeOut[1] + 2 * blockPadding[1] - 1) / chunkSize[3 - normalAxis] + 2) *
+				(int)((dimensions[2] - 1) / chunkSize[normalAxis] + 1);
+		final DataType costDataType = costAttributes.getDataType();
+
 		n5Field.createGroup(heightFieldGroupOutput);
 		n5Field.setAttribute(heightFieldGroupOutput, "downsamplingFactors", downsamplingFactors);
 		final DatasetAttributes attributes =
@@ -416,20 +412,34 @@ public class SparkSurfaceFit implements Callable<Void>{
 						new int[] {
 								(int)blockSizeOut[0],
 								(int)blockSizeOut[1]}));
-		final JavaRDD<double[][]> avgs =
-				grid.map(cell ->
-					processBlock(
-							n5CostPath,
-							n5FieldPath,
-							costDataset,
-							heightFieldGroup,
-							heightFieldGroupOutput,
-							cell[0],
-							cell[1],
-							blockPadding,
-							maxStepSize,
-							normalAxis,
-							fit));
+		final JavaRDD<double[][]> avgs = grid.mapPartitions(cells -> {
+
+			final N5Reader n5CostLocal = N5Util.createN5Reader(n5CostPath);
+			final N5Writer n5FieldLocal = N5Util.createN5Writer(n5FieldPath);
+			final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(
+					wrap(N5Utils.openWithBoundedSoftRefCache(n5CostLocal, costDataset, chunksPerBlock), costDataType),
+					normalAxis);
+			final List<HeightField> priors = new ArrayList<>();
+			for (final String name : names)
+				priors.add(HeightField.open(n5FieldLocal, heightFieldGroup + "/" + name));
+
+			final List<double[][]> sums = new ArrayList<>();
+			while (cells.hasNext()) {
+				final long[][] cell = cells.next();
+				sums.add(processBlock(
+						cost,
+						priors,
+						scale,
+						n5FieldLocal,
+						heightFieldGroupOutput,
+						cell[0],
+						cell[1],
+						blockPadding,
+						maxStepSize,
+						fit));
+			}
+			return sums.iterator();
+		});
 
 		final double[][] sumAvgs = avgs.reduce((a, b) -> {
 
@@ -470,18 +480,27 @@ public class SparkSurfaceFit implements Callable<Void>{
 								Files.isRegularFile(Paths.get(containerPath, ".zgroup"))));
 	}
 
-	public static RandomAccessibleInterval<UnsignedByteType> wrap( final RandomAccessibleInterval in )
-	{
-		final Object t = Views.iterable( in ).firstElement();
+	/**
+	 * @param dataType of the dataset that in was opened from
+	 * @return in as uint8
+	 */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	public static RandomAccessibleInterval<UnsignedByteType> wrap(final RandomAccessibleInterval in, final DataType dataType) {
 
-		System.out.println( "datatype: " + t.getClass().getSimpleName() + ", first value=" + t );
-
-		if ( UnsignedByteType.class.isInstance( t ) )
-			return (RandomAccessibleInterval<UnsignedByteType>)in;
-		else if ( IntegerType.class.isInstance( t ) )
-			return Converters.convert( (RandomAccessibleInterval<IntegerType>)in, (i,o) -> o.setInteger( i.getInteger()), new UnsignedByteType() );
-		else
-			throw new RuntimeException( "Unsuported Type. Please implement Converter" );
+		switch (dataType) {
+		case UINT8:
+			return in;
+		case UINT16:
+		case UINT32:
+		case UINT64:
+		case INT8:
+		case INT16:
+		case INT32:
+		case INT64:
+			return Converters.convert((RandomAccessibleInterval<IntegerType>)in, (i, o) -> o.setInteger(i.getInteger()), new UnsignedByteType());
+		default:
+			throw new RuntimeException("Unsupported type " + dataType + ". Please implement Converter");
+		}
 	}
 
 	public void callWithSparkContext(final JavaSparkContext sc)
@@ -504,7 +523,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
 
 			final String dataset = inGroup + "/s" + firstScaleIndex;
-			final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(wrap( N5Utils.openVolatile(n5, dataset) ), normalAxis);
+			final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(
+					wrap(N5Utils.openVolatile(n5, dataset), n5.getDatasetAttributes(dataset).getDataType()),
+					normalAxis);
 			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(cost);
 
 			final double[] downsamplingFactors = normalLast(n5.getAttribute(dataset, "downsamplingFactors", double[].class), normalAxis);
