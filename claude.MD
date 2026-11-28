@@ -291,7 +291,6 @@ Hot-knife is an Apache Spark-based pipeline for processing large-scale 3D electr
 - **CostFunction**: Cost of one tile of raw data, low at the surface; implemented by **GradientCost** (multi-SEM) and **ResinCost** (FIB-SEM, wraps **DagmarCost** and **PreFilter**)
 - **CostPyramid**: Spark driver that computes and downsamples the cost of a CostFunction
 - **SurfaceFit**: Graph-cut surface fit; implemented by **SingleSurfaceFit** and **MultiSurfaceFit**
-- **ViewCost**: Shows the stages of a GradientCost for one tile
 
 ### `/ops/`
 - Image processing operators: CLLCN (contrast normalization), Gauss, gradients
@@ -1200,7 +1199,7 @@ long midX = gridXSize / 2;  // 464
 - **Based on**: cloud branch
 - **Purpose**: Debug SparkComputeCostMultiSem cost function issues
 - **Key features**:
-  - `--debugMode`: Process single block, no N5 writing, automatic ImageJ visualization
+  - `--debugMode`: Cost and surface of a single tile in memory, no N5 writing, shown in BigDataViewer
   - `--debugBlockX/Y`: Specify block coordinates (defaults to center block)
   - `--topLayerCost/--bottomLayerCost`: Independent control of boundary costs (replaces `--outOfBoundsValue`)
   - Image inversion and border extension for improved boundary handling
@@ -1212,4 +1211,4 @@ long midX = gridXSize / 2;  // 464
   - Added keyboard shortcuts documentation (PAINTHEIGHTFIELD_SHORTCUTS.md)
   - Updated PAINTHEIGHTFIELD_GUIDE.md with correct cloud paths and --n5FieldPath parameter
   - Fixed SparkSurfaceFit padding calculation to prevent NegativeArraySizeException in MinCostZSurface
-- **See**: DEBUG_COST_MULTISEM.md for complete usage guide
+- **See**: class Javadoc of SparkComputeCostMultiSem for the usage of the debug mode
