@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -526,42 +527,17 @@ public class SparkSurfaceFit implements Callable<Void>{
 		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
 		final int normalAxis = normalAxis(multiSem);
 
-		/* initialize */
+		/* initialize, as a job with one task so that the fit does not run on the driver */
 		{
 			System.out.println( "Processing scale: " + firstScaleIndex );
 
-			final N5Reader n5 = N5Util.createN5Reader(n5Path);
-			final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
-
+			final String n5Path = this.n5Path;
+			final String n5FieldPath = this.n5FieldPath;
 			final String dataset = inGroup + "/s" + firstScaleIndex;
-			final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(
-					wrap(N5Utils.openVolatile(n5, dataset), n5.getDatasetAttributes(dataset).getDataType()),
-					normalAxis);
-			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(cost);
-
-			final double[] downsamplingFactors = normalLast(n5.getAttribute(dataset, "downsamplingFactors", double[].class), normalAxis);
-			final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
-
-			System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
-
-			final long start = System.currentTimeMillis();
-			final List<RandomAccessibleInterval<FloatType>> heightFields = fit.init(
-					cost,
-					mask,
-					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
-					downsamplingFactors[2]);
-			System.out.println("fit from scratch: " + (System.currentTimeMillis() - start) + " ms");
-
 			final String groupName = outGroup + "/s" + firstScaleIndex;
-			n5Writer.createGroup(groupName);
-			n5Writer.setAttribute(groupName, "downsamplingFactors", downsamplingFactors);
-			for (int i = 0; i < heightFields.size(); ++i) {
-				final String heightFieldDataset = groupName + "/" + fit.surfaceNames().get(i);
-				final double avg = weightedAverage(Views.flatIterable(heightFields.get(i)), Views.flatIterable(mask));
-				System.out.println( heightFieldDataset + " avg: " + avg );
-				N5Utils.save(heightFields.get(i), n5Writer, heightFieldDataset, new int[] {1024, 1024}, new GzipCompression());
-				n5Writer.setAttribute(heightFieldDataset, "avg", avg);
-			}
+			final double initMaxDeltaZ = this.initMaxDeltaZ;
+			sc.parallelize(Collections.singletonList(0), 1).foreach(
+					i -> fitFromScratch(n5Path, n5FieldPath, dataset, groupName, initMaxDeltaZ, normalAxis, fit));
 		}
 
 		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
@@ -584,6 +560,54 @@ public class SparkSurfaceFit implements Callable<Void>{
 					maxDeltaZ,
 					normalAxis,
 					fit );
+		}
+	}
+
+	/**
+	 * Fit the whole cost volume without priors and write the height fields with their averages.
+	 *
+	 * @param dataset the cost
+	 * @param groupName group of the height fields
+	 * @param initMaxDeltaZ maximum slope of the surfaces in original pixels
+	 */
+	private static void fitFromScratch(
+			final String n5Path,
+			final String n5FieldPath,
+			final String dataset,
+			final String groupName,
+			final double initMaxDeltaZ,
+			final int normalAxis,
+			final SurfaceFit fit) {
+
+		final N5Reader n5 = N5Util.createN5Reader(n5Path);
+		final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
+
+		final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(
+				wrap(N5Utils.openVolatile(n5, dataset), n5.getDatasetAttributes(dataset).getDataType()),
+				normalAxis);
+		final RandomAccessibleInterval<UnsignedByteType> mask = costMask(cost);
+
+		final double[] downsamplingFactors = normalLast(n5.getAttribute(dataset, "downsamplingFactors", double[].class), normalAxis);
+		final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
+
+		System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
+
+		final long start = System.currentTimeMillis();
+		final List<RandomAccessibleInterval<FloatType>> heightFields = fit.init(
+				cost,
+				mask,
+				(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
+				downsamplingFactors[2]);
+		System.out.println("fit from scratch: " + (System.currentTimeMillis() - start) + " ms");
+
+		n5Writer.createGroup(groupName);
+		n5Writer.setAttribute(groupName, "downsamplingFactors", downsamplingFactors);
+		for (int i = 0; i < heightFields.size(); ++i) {
+			final String heightFieldDataset = groupName + "/" + fit.surfaceNames().get(i);
+			final double avg = weightedAverage(Views.flatIterable(heightFields.get(i)), Views.flatIterable(mask));
+			System.out.println( heightFieldDataset + " avg: " + avg );
+			N5Utils.save(heightFields.get(i), n5Writer, heightFieldDataset, new int[] {1024, 1024}, new GzipCompression());
+			n5Writer.setAttribute(heightFieldDataset, "avg", avg);
 		}
 	}
 
