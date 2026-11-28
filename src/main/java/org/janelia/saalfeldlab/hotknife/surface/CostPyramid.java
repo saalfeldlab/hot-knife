@@ -1,8 +1,14 @@
 package org.janelia.saalfeldlab.hotknife.surface;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.apache.spark.api.java.JavaSparkContext;
 import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
@@ -22,8 +28,13 @@ import net.imglib2.util.ValuePair;
 import net.imglib2.view.Views;
 
 /**
- * Computes the cost of a raw volume with a {@link CostFunction} and downsamples it into a scale pyramid.
- *
+ * Computes the cost of a raw volume with a {@link CostFunction} as a scale pyramid.
+ * <p>
+ * A scale is computed from the downsampled raw data (and mask) with the same downsampling factors if they exist
+ * next to the raw dataset, see {@link #findScale}. Otherwise, the first scale is computed from the raw data that
+ * the cost function subsamples, and each other scale is the downsampled previous scale. Scales that do not depend
+ * on each other are computed at the same time.
+ * <p>
  * The cost has the axis order and the block size of the raw data. It is computed in tiles that cover one block of
  * the cost in the two lateral dimensions and everything along the surface normal.
  */
@@ -55,21 +66,145 @@ public class CostPyramid {
 			final int firstScale,
 			final int[][] steps) throws IOException {
 
-		final String costDataset = costGroup + "/s" + firstScale;
 		final int[] blockSize;
+		try (final N5Reader n5 = N5Util.createN5Reader(n5Path)) {
+			blockSize = n5.getAttribute(rawDataset, "blockSize", int[].class);
+		}
+		final N5PathSupplier n5PathSupplier = new N5PathSupplier(costN5Path);
+
+		// one job after the other for scales that depend on the previous one, everything else at the same time
+		// ponytail: a failed scale is reported when all other scales are done, cancel their jobs if that is too late
+		final ExecutorService threads = Executors.newCachedThreadPool();
+		final List<CompletableFuture<Void>> scales = new ArrayList<>();
+		final int[] factors = {1, 1, 1};
+		for (int i = 0; i < steps.length; ++i) {
+			for (int d = 0; d < 3; ++d)
+				factors[d] *= steps[i][d];
+
+			final String costDataset = costGroup + "/s" + (firstScale + i);
+			final String[] scale = findScale(n5Path, rawDataset, maskDataset, factors);
+			final int[] scaleFactors = factors.clone();
+			final int[] scaleSteps = steps[i];
+
+			if (scale != null) {
+				System.out.println("Computing " + costDataset + " from " + scale[0]);
+				scales.add(CompletableFuture.runAsync(
+						() -> computeScale(
+								sc, costFunction, n5Path, scale[0], scale[1], normalAxis, costN5Path, costDataset,
+								new int[] {1, 1, 1}, scaleFactors),
+						threads));
+			} else if (i == 0) {
+				System.out.println("No raw data with the downsampling factors " + Arrays.toString(factors) +
+						", computing " + costDataset + " from every " + Arrays.toString(scaleSteps) + " voxel of " + rawDataset);
+				scales.add(CompletableFuture.runAsync(
+						() -> computeScale(
+								sc, costFunction, n5Path, rawDataset, maskDataset, normalAxis, costN5Path, costDataset,
+								scaleSteps, scaleFactors),
+						threads));
+			} else {
+				final String previous = costGroup + "/s" + (firstScale + i - 1);
+				System.out.println("No raw data with the downsampling factors " + Arrays.toString(factors) +
+						", downsampling " + previous + " to " + costDataset);
+				scales.add(scales.get(i - 1).thenRunAsync(
+						() -> {
+							try {
+								N5DownsamplerSpark.downsample(sc, n5PathSupplier, previous, costDataset, scaleSteps, blockSize);
+							} catch (final IOException e) {
+								throw new UncheckedIOException(e);
+							}
+						},
+						threads));
+			}
+		}
+
+		try {
+			CompletableFuture.allOf(scales.toArray(new CompletableFuture[0])).join();
+		} catch (final CompletionException e) {
+			if (e.getCause() instanceof UncheckedIOException)
+				throw ((UncheckedIOException)e.getCause()).getCause();
+			throw e.getCause() instanceof RuntimeException ? (RuntimeException)e.getCause() : e;
+		} finally {
+			threads.shutdown();
+		}
+	}
+
+	/**
+	 * Finds the downsampled versions of a raw dataset and its mask among the datasets of their groups, by the
+	 * attribute "downsamplingFactors". A dataset without the attribute is not downsampled.
+	 *
+	 * @param maskDataset null if there is no mask
+	 * @param factors downsampling factors relative to rawDataset
+	 * @return the datasets of the raw data and the mask (null if there is none) with these factors, or null if
+	 * one of them does not exist
+	 */
+	public static String[] findScale(
+			final String n5Path,
+			final String rawDataset,
+			final String maskDataset,
+			final int[] factors) {
+
+		try (final N5Reader n5 = N5Util.createN5Reader(n5Path)) {
+			final String raw = findScale(n5, rawDataset, factors);
+			final String mask = maskDataset == null ? null : findScale(n5, maskDataset, factors);
+			return raw == null || (maskDataset != null && mask == null) ? null : new String[] {raw, mask};
+		}
+	}
+
+	private static String findScale(final N5Reader n5, final String dataset, final int[] factors) {
+
+		final double[] target = downsamplingFactors(n5, dataset);
+		for (int d = 0; d < 3; ++d)
+			target[d] *= factors[d];
+
+		if (Arrays.equals(target, downsamplingFactors(n5, dataset)))
+			return dataset;
+
+		final String group = dataset.substring(0, Math.max(0, dataset.lastIndexOf('/')));
+		for (final String name : n5.list(group)) {
+			final String candidate = group + "/" + name;
+			if (n5.datasetExists(candidate) &&
+					n5.getAttribute(candidate, "downsamplingFactors", double[].class) != null &&
+					Arrays.equals(target, downsamplingFactors(n5, candidate)))
+				return candidate;
+		}
+		return null;
+	}
+
+	private static double[] downsamplingFactors(final N5Reader n5, final String dataset) {
+
+		final double[] factors = n5.getAttribute(dataset, "downsamplingFactors", double[].class);
+		return factors == null ? new double[] {1, 1, 1} : factors;
+	}
+
+	/**
+	 * @param steps subsampling of the cost relative to rawDataset
+	 * @param factors downsampling factors of the cost
+	 */
+	private static void computeScale(
+			final JavaSparkContext sc,
+			final CostFunction costFunction,
+			final String n5Path,
+			final String rawDataset,
+			final String maskDataset,
+			final int normalAxis,
+			final String costN5Path,
+			final String costDataset,
+			final int[] steps,
+			final int[] factors) {
+
 		final List<long[]> grid = new ArrayList<>();
 
 		try (final N5Reader n5 = N5Util.createN5Reader(n5Path); final N5Writer n5w = N5Util.createN5Writer(costN5Path)) {
 
-			blockSize = n5.getAttribute(rawDataset, "blockSize", int[].class);
+			final int[] blockSize = n5.getAttribute(rawDataset, "blockSize", int[].class);
 			final long[] size = n5.getAttribute(rawDataset, "dimensions", long[].class);
-			final long[] costSize = new long[] {size[0] / steps[0][0], size[1] / steps[0][1], size[2] / steps[0][2]};
+			final long[] costSize = new long[] {size[0] / steps[0], size[1] / steps[1], size[2] / steps[2]};
 
 			System.out.println("Computing cost on: " + n5Path + " " + rawDataset + " " + Util.printCoordinates(size));
 			System.out.println("Cost output: " + costN5Path + " " + costDataset + " " + Util.printCoordinates(costSize));
 
 			n5w.createDataset(costDataset, costSize, blockSize, DataType.UINT8, new GzipCompression());
-			n5w.setAttribute(costDataset, "downsamplingFactors", steps[0]);
+			n5w.setAttribute(costDataset, "downsamplingFactors", factors);
 
 			final int[] lateral = lateralAxes(normalAxis);
 			for (long a = 0; a * blockSize[lateral[0]] < costSize[lateral[0]]; ++a)
@@ -77,20 +212,10 @@ public class CostPyramid {
 					grid.add(new long[] {a, b});
 		}
 
-		System.out.println("Processing " + grid.size() + " tiles.");
+		System.out.println("Processing " + grid.size() + " tiles of " + costDataset + ".");
 
 		sc.parallelize(grid).foreach(gridCoord ->
-				computeTile(costFunction, n5Path, rawDataset, maskDataset, normalAxis, costN5Path, costDataset, steps[0], gridCoord));
-
-		final N5PathSupplier n5PathSupplier = new N5PathSupplier(costN5Path);
-		for (int i = 1; i < steps.length; i++)
-			N5DownsamplerSpark.downsample(
-					sc,
-					n5PathSupplier,
-					costGroup + "/s" + (firstScale + i - 1),
-					costGroup + "/s" + (firstScale + i),
-					steps[i],
-					blockSize);
+				computeTile(costFunction, n5Path, rawDataset, maskDataset, normalAxis, costN5Path, costDataset, steps, gridCoord));
 	}
 
 	/**

@@ -42,8 +42,10 @@ import net.imglib2.util.ValuePair;
  * Computes the cost pyramid for the surface of a multi-SEM slab with a {@link GradientCost} and, if
  * {@code --surfaceN5Output} is given, fits the surface to it with {@link SparkSurfaceFit}.
  * <p>
- * The surface normal is z. The first {@code --costSteps} subsamples the raw data, each further one downsamples
- * the previous scale level. The levels are written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
+ * The surface normal is z. A scale level is computed from the raw data with the same downsampling factors if
+ * {@code --inputN5Group} (and {@code --maskN5Group}) have such a scale level. Otherwise, the first
+ * {@code --costSteps} subsamples the raw data, and each further one downsamples the previous scale level, see
+ * {@link CostPyramid}. The levels are written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
  * <p>
  * Only the surface "max" is fitted. Because everything that flattens does so between two surfaces, an empty
  * dataset "min" is written next to it, which reads as the first layer of the volume.
@@ -232,7 +234,12 @@ public class SparkComputeCostMultiSem {
 	 */
 	private static void viewCost(final Options options) {
 
-		final int[] costSteps = options.getCostSteps(0);
+		// what the first scale level is computed from
+		final String[] scale = CostPyramid.findScale(
+				options.n5Path, options.inputDatasetName, options.maskDatasetName, options.getCostSteps(0));
+		final String rawDataset = scale == null ? options.inputDatasetName : scale[0];
+		final String maskDataset = scale == null ? options.maskDatasetName : scale[1];
+		final int[] costSteps = scale == null ? options.getCostSteps(0) : new int[] {1, 1, 1};
 
 		// the given tile or the one in the middle
 		final long[] gridCoord;
@@ -240,15 +247,15 @@ public class SparkComputeCostMultiSem {
 			gridCoord = new long[] {options.debugBlockX, options.debugBlockY};
 		} else {
 			final N5Reader n5 = N5Util.createN5Reader(options.n5Path);
-			final int[] blockSize = n5.getAttribute(options.inputDatasetName, "blockSize", int[].class);
-			final long[] size = n5.getAttribute(options.inputDatasetName, "dimensions", long[].class);
+			final int[] blockSize = n5.getAttribute(rawDataset, "blockSize", int[].class);
+			final long[] size = n5.getAttribute(rawDataset, "dimensions", long[].class);
 			gridCoord = new long[] {
 					(long)Math.ceil(size[0] / costSteps[0] / (float)blockSize[0]) / 2,
 					(long)Math.ceil(size[1] / costSteps[1] / (float)blockSize[1]) / 2};
 		}
 
 		final ValuePair<RandomAccessibleInterval<UnsignedByteType>, RandomAccessibleInterval<UnsignedByteType>> tile =
-				CostPyramid.openTile(options.n5Path, options.inputDatasetName, options.maskDatasetName, 2, costSteps, gridCoord);
+				CostPyramid.openTile(options.n5Path, rawDataset, maskDataset, 2, costSteps, gridCoord);
 		ViewCost.show(tile.getA(), tile.getB(), costFunction(options), costSteps, "[" + gridCoord[0] + "," + gridCoord[1] + "]");
 	}
 
