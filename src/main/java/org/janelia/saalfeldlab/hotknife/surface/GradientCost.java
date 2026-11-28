@@ -11,18 +11,15 @@ import net.imglib2.type.numeric.real.DoubleType;
 /**
  * Cost from the derivative of the raw data along the surface normal: low where the intensity drops from one layer
  * to the next (bright-to-dark only). Used for multi-SEM, where material is bright after inversion and the surface
- * is where the material ends, see {@link #OFFSET}.
+ * is where the material ends.
  * <p>
+ * The derivative from one layer to the next belongs to the position between them, so the cost of a layer is the
+ * mean of the derivatives on both of its sides.
  * The last layer has no derivative but a constant cost, which is where the surface ends up if there is no edge.
  * Columns with a masked voxel have the same cost everywhere, which is how the surface fit recognizes columns
  * without data.
  */
 public class GradientCost implements CostFunction {
-
-	/**
-	 * The cost at z is the derivative between z and z + 1, so it belongs to the position z + 0.5.
-	 */
-	public static final double OFFSET = 0.5;
 
 	/* half of the symmetric kernel for sigma = 1, starting at the center */
 	private static final double[] KERNEL = Gauss3.halfkernels(new double[] {1})[0];
@@ -73,7 +70,7 @@ public class GradientCost implements CostFunction {
 		return Converters.convertRAI(derivative, (i, o) -> o.setReal(amplify(i.get())), new DoubleType());
 	}
 
-	private static double amplify(final int derivative) {
+	private static double amplify(final double derivative) {
 		return 255.0 - ((255.0 - derivative) * 4);
 	}
 
@@ -130,11 +127,11 @@ public class GradientCost implements CostFunction {
 
 				for (int z = 0; z < nz; ++z) {
 					final int rawZ = z * steps[2];
-					final int derivative = rawZ == depth - 1
+					final double derivative = rawZ == depth - 1
 							? bottomLayerCost & 0xff
-							: 255 - Math.max(0, filtered[rawZ + 1] - filtered[rawZ]); // only keep "negative" derivatives (only bright-to-dark)
+							: 255 - (drop(filtered, rawZ - 1) + drop(filtered, rawZ)) / 2.0;
 					if (derivativeOnly)
-						cost[offset + nx * ny * z] = (byte)derivative;
+						cost[offset + nx * ny * z] = (byte)Math.round(derivative);
 					else
 						amplified[z] = amplify(derivative);
 				}
@@ -166,6 +163,13 @@ public class GradientCost implements CostFunction {
 				return true;
 		}
 		return false;
+	}
+
+	/**
+	 * @return the derivative from z to z + 1, only "negative" derivatives are kept (only bright-to-dark)
+	 */
+	private static int drop(final int[] column, final int z) {
+		return z < 0 ? 0 : Math.max(0, column[z + 1] - column[z]);
 	}
 
 	private static int median(final int a, final int b, final int c) {

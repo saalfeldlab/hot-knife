@@ -209,7 +209,7 @@ public class SparkComputeCostMultiSem {
 				options.surfaceInitMaxDeltaZ,
 				options.finalMaxDeltaZ,
 				2,
-				new SingleSurfaceFit("max", 5, 255, GradientCost.OFFSET));
+				new SingleSurfaceFit("max", 5, 255));
 		sparkSurfaceFit.callWithSparkContext(sparkContext, options.getSurfaceBlockSize());
 
 		// everything that flattens does so between two surfaces, the other one is the first layer of the volume
