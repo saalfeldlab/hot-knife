@@ -315,6 +315,109 @@ public class InpaintMasked implements Callable<Void> {
 		}
 	}
 
+	/**
+	 * Does what {@link #run} does to an image whose masked pixels are NaN, for many images with the same mask. The
+	 * order in which the masked pixels are filled and the neighbors that each of them is filled from depend only on
+	 * the mask, so they are found once.
+	 */
+	public static class Replay {
+
+		/* the neighbors in the order in which run() adds them up; diagonal ones have half the weight */
+		private static final int[] DX = {-1, 0, 1, -1, 1, -1, 0, 1};
+		private static final int[] DY = {-1, -1, -1, 0, 0, 1, 1, 1};
+		private static final float[] WEIGHT = {0.5f, 1, 0.5f, 1, 1, 0.5f, 1, 0.5f};
+
+		private final int width;
+
+		/* the masked pixels in the order in which they are filled */
+		private final int[] pixels;
+
+		/* for each of them, bit i says that neighbor i has a value at that time */
+		private final byte[] neighbors;
+
+		/**
+		 * @param masked the pixels to fill, row by row
+		 */
+		public Replay(final boolean[] masked, final int width, final int height) {
+
+			this.width = width;
+
+			// the iteration of run() that fills a pixel: 0 for pixels that are not masked
+			final int[] iteration = new int[masked.length];
+			int count = 0;
+			for (int i = 0; i < masked.length; ++i) {
+				if (masked[i]) {
+					iteration[i] = Integer.MAX_VALUE;
+					++count;
+				}
+			}
+			pixels = new int[count];
+			neighbors = new byte[count];
+
+			// the first iteration fills the masked pixels next to one that is not masked
+			int end = 0;
+			for (int i = 0; i < masked.length && end < count; ++i) {
+				if (!masked[i])
+					continue;
+				final int x = i % width, y = i / width;
+				for (int j = 0; j < 8; ++j) {
+					final int nx = x + DX[j], ny = y + DY[j];
+					if (nx >= 0 && nx < width && ny >= 0 && ny < height && !masked[ny * width + nx]) {
+						iteration[i] = 1;
+						pixels[end++] = i;
+						break;
+					}
+				}
+			}
+
+			// each iteration fills its pixels from those of earlier iterations, their other neighbors are next
+			int start = 0;
+			for (int current = 1; start < end; ++current) {
+				final int next = end;
+				for (int k = start; k < next; ++k) {
+					final int x = pixels[k] % width, y = pixels[k] / width;
+					for (int j = 0; j < 8; ++j) {
+						final int nx = x + DX[j], ny = y + DY[j];
+						if (nx < 0 || nx >= width || ny < 0 || ny >= height)
+							continue;
+						final int neighbor = ny * width + nx;
+						if (iteration[neighbor] < current) {
+							neighbors[k] |= 1 << j;
+						} else if (iteration[neighbor] == Integer.MAX_VALUE) {
+							iteration[neighbor] = current + 1;
+							pixels[end++] = neighbor;
+						}
+					}
+				}
+				start = next;
+			}
+
+			// if everything is masked, nothing can be filled: no neighbors, which makes NaN
+			if (end == 0)
+				Arrays.setAll(pixels, i -> i);
+		}
+
+		/**
+		 * @param image the pixels row by row, the masked ones are overwritten
+		 * @param offset index of the first pixel in image
+		 */
+		public void run(final float[] image, final int offset) {
+
+			for (int k = 0; k < pixels.length; ++k) {
+				final int i = offset + pixels[k];
+				float s = 0;
+				float n = 0;
+				for (int j = 0; j < 8; ++j) {
+					if ((neighbors[k] & 1 << j) != 0) {
+						s += WEIGHT[j] * image[i + DY[j] * width + DX[j]];
+						n += WEIGHT[j];
+					}
+				}
+				image[i] = s / n;
+			}
+		}
+	}
+
 	public static void main(final String... args) {
 
 		CommandLine.call(new InpaintMasked(), args);

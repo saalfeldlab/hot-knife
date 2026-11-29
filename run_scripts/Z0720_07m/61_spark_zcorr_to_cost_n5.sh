@@ -77,7 +77,6 @@ ARGV="\
 --costSteps=1,4,1 \
 --costSteps=1,4,1 \
 --costSteps=1,4,1 \
---axisMode=2 \
 --bandSize=50 \
 --maxSlope=0.04 \
 --slopeCorrBandFactor=5.5 \

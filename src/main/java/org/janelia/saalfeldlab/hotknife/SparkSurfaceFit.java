@@ -16,80 +16,50 @@
  */
 package org.janelia.saalfeldlab.hotknife;
 
-import com.beust.jcommander.Parameter;
-
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 
 import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.JavaRDD;
 import org.apache.spark.api.java.JavaSparkContext;
+import org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit;
+import org.janelia.saalfeldlab.hotknife.surface.HeightField;
+import org.janelia.saalfeldlab.hotknife.surface.MultiSurfaceFit;
+import org.janelia.saalfeldlab.hotknife.surface.SurfaceFit;
 import org.janelia.saalfeldlab.hotknife.util.Grid;
 import org.janelia.saalfeldlab.hotknife.util.N5RetryUtil;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
-import org.janelia.saalfeldlab.hotknife.util.Show;
-import org.janelia.saalfeldlab.hotknife.util.Transform;
-import org.janelia.saalfeldlab.hotknife.util.Util;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.DatasetAttributes;
 import org.janelia.saalfeldlab.n5.GzipCompression;
 import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
-import org.janelia.saalfeldlab.n5.zarr.N5ZarrReader;
-import org.janelia.saalfeldlab.n5.zarr.N5ZarrWriter;
 
-import bdv.util.BdvOptions;
-import bdv.util.BdvStackSource;
-import bdv.util.RandomAccessibleIntervalMipmapSource;
-import bdv.util.volatiles.SharedQueue;
-import bdv.viewer.Source;
-import de.mpicbg.scf.mincostsurface.MinCostZSurface;
-import ij.ImageJ;
-import ij.process.FloatProcessor;
-import mpicbg.spim.data.sequence.FinalVoxelDimensions;
-import net.imglib2.Cursor;
 import net.imglib2.FinalInterval;
 import net.imglib2.IterableInterval;
-import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
-import net.imglib2.RealRandomAccessible;
 import net.imglib2.converter.Converters;
-import net.imglib2.img.Img;
-import net.imglib2.img.array.ArrayCursor;
-import net.imglib2.img.array.ArrayImg;
-import net.imglib2.img.array.ArrayImgs;
-import net.imglib2.img.basictypeaccess.array.ByteArray;
-import net.imglib2.img.basictypeaccess.array.FloatArray;
-import net.imglib2.img.display.imagej.ImageJFunctions;
-import net.imglib2.interpolation.randomaccess.NLinearInterpolatorFactory;
-import net.imglib2.multithreading.SimpleMultiThreading;
-import net.imglib2.realtransform.RealTransform;
-import net.imglib2.realtransform.RealTransformRandomAccessible;
-import net.imglib2.realtransform.RealViews;
 import net.imglib2.type.Type;
 import net.imglib2.type.numeric.IntegerType;
 import net.imglib2.type.numeric.NumericType;
 import net.imglib2.type.numeric.RealType;
-import net.imglib2.type.numeric.integer.IntType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.DoubleType;
 import net.imglib2.type.numeric.real.FloatType;
-import net.imglib2.util.Intervals;
-import net.imglib2.util.RealSum;
-import net.imglib2.util.ValuePair;
 import net.imglib2.view.IntervalView;
 import net.imglib2.view.Views;
-import net.imglib2.view.composite.GenericComposite;
 import picocli.CommandLine;
 import picocli.CommandLine.Option;
 
 import static org.janelia.saalfeldlab.hotknife.AbstractOptions.parseCSLongArray;
+import static org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit.costMask;
+import static org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit.sumWeightedValues;
+import static org.janelia.saalfeldlab.hotknife.surface.AbstractSurfaceFit.weightedAverage;
 
 /**
  *
@@ -107,7 +77,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 	@Option(names = {"-i", "--n5CostInput"}, required = true, description = "N5 input group for cost, e.g. /cost-0")
 	private String inGroup = null;
 
-	@Option(names = {"--n5Raw"}, description = "N5 input group for cost, e.g. /raw")
+	@Option(names = {"--n5Raw"}, description = "ignored, it was only used for visualization")
 	private String rawGroup = null;
 
 	@Option(names = {"-o", "--n5SurfaceOutput"}, required = true, description = "N5 output group for , e.g. /surface-1")
@@ -144,7 +114,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 		return parseCSLongArray(blockSizeString);
 	}
 
-	private boolean useVisualization = false;
+	/* null: the fit that goes with the options */
+	private SurfaceFit fit = null;
 
 	/*
 	--n5Path /nrs/flyem/render/n5/Z0720_07m_BR
@@ -163,159 +134,77 @@ public class SparkSurfaceFit implements Callable<Void>{
 	public SparkSurfaceFit() {
 	}
 
+	/**
+	 * @param n5Path container of the cost
+	 * @param n5FieldPath container of the height fields
+	 * @param inGroup group of the cost pyramid, with the datasets s[lastScaleIndex] to s[firstScaleIndex]
+	 * @param outGroup group of the height fields, each surface is written to outGroup/s[scale]/[name]
+	 * @param firstScaleIndex scale at which the fit starts from scratch
+	 * @param lastScaleIndex scale of the result
+	 * @param maxDeltaZ maximum slope of the surfaces in original pixels
+	 * @param initMaxDeltaZ maxDeltaZ at firstScaleIndex
+	 * @param finalMaxDeltaZ maxDeltaZ at lastScaleIndex
+	 * @param normalAxis dimension of the cost along which the surfaces are found (1 or 2)
+	 * @param fit which surfaces to fit and how
+	 */
 	public SparkSurfaceFit(final String n5Path,
 						   final String n5FieldPath,
 						   final String inGroup,
-						   final String rawGroup,
 						   final String outGroup,
 						   final int firstScaleIndex,
 						   final int lastScaleIndex,
 						   final double maxDeltaZ,
 						   final double initMaxDeltaZ,
 						   final double finalMaxDeltaZ,
-						   final double minDistance,
-						   final double maxDistance,
-						   final boolean multiSem,
-						   final boolean useVisualization) {
+						   final int normalAxis,
+						   final SurfaceFit fit) {
 		this.n5Path = n5Path;
 		this.n5FieldPath = n5FieldPath;
 		this.inGroup = inGroup;
-		this.rawGroup = rawGroup;
 		this.outGroup = outGroup;
 		this.firstScaleIndex = firstScaleIndex;
 		this.lastScaleIndex = lastScaleIndex;
 		this.maxDeltaZ = maxDeltaZ;
 		this.initMaxDeltaZ = initMaxDeltaZ;
 		this.finalMaxDeltaZ = finalMaxDeltaZ;
-		this.minDistance = minDistance;
-		this.maxDistance = maxDistance;
-		this.multiSem = multiSem;
-		this.useVisualization = useVisualization;
+		this.multiSem = normalAxis == 2;
+		this.fit = fit;
 	}
 
 	/**
-	 * Mask (0) all voxel z-columns with all equal cost.
-	 *
-	 * @param <T>
-	 * @param cost
-	 * @return
+	 * The surface fits that go with --multiSem and without it.
 	 */
-	private static <T extends Type<T>> RandomAccessibleInterval<UnsignedByteType> costMask(final RandomAccessibleInterval<T> cost) {
+	private static AbstractSurfaceFit defaultFit(final double minDistance, final double maxDistance, final boolean multiSem) {
 
-		System.out.println(net.imglib2.util.Util.printInterval(cost));
-		final ArrayImg<UnsignedByteType, ByteArray> mask = ArrayImgs.unsignedBytes(cost.dimension(0), cost.dimension(1));
-		final T reference = net.imglib2.util.Util.getTypeFromInterval(cost).createVariable();
-		final ArrayCursor<UnsignedByteType> maskCursor = mask.cursor();
-		final long depth = cost.dimension(2);
-		final Cursor<? extends GenericComposite<T>> costCursor = Views.flatIterable(Views.collapse(cost)).cursor();
-		while (maskCursor.hasNext()) {
-			final UnsignedByteType maskValue = maskCursor.next();
-			final GenericComposite<T> costValue = costCursor.next();
-			reference.set(costValue.get(0));
-			for (long z = 1; z < depth; ++z) {
-				if (!reference.valueEquals(costValue.get(z))) {
-					maskValue.set(1);
-					break;
-				}
-			}
-		}
-		return Views.translate(mask, cost.min(0), cost.min(1));
+		return multiSem
+				? new MultiSurfaceFit(minDistance, maxDistance, 5, 255)
+				: new MultiSurfaceFit(minDistance, maxDistance, 15, null);
 	}
 
+	/**
+	 * FIB-SEM datasets (x, y, z) need to be permuted because the surfaces are found along y, multi-SEM ones do not.
+	 */
+	private static int normalAxis(final boolean multiSem) {
+		return multiSem ? 2 : 1;
+	}
+
+	private static <T> RandomAccessibleInterval<T> normalLast(final RandomAccessibleInterval<T> img, final int normalAxis) {
+		return normalAxis == 2 ? img : Views.permute(img, normalAxis, 2);
+	}
+
+	private static double[] normalLast(final double[] values, final int normalAxis) {
+		return new double[] {values[0], values[3 - normalAxis], values[normalAxis]};
+	}
 
 	/**
-	 * Set all values in slice that are 0 in mask to value.
-	 * Ignores offsets and assumes that slice and mask have the same size.
-	 *
-	 * @param <T>
-	 * @param <M>
-	 * @param slice
-	 * @param mask
-	 * @param value
+	 * See {@link AbstractSurfaceFit#maskSlice}.
 	 */
 	public static <T extends Type<T>, M extends NumericType<M>> void maskSlice(
 			final RandomAccessibleInterval<T> slice,
 			final RandomAccessibleInterval<M> mask,
 			final T value) {
 
-		final M zero = net.imglib2.util.Util.getTypeFromInterval(mask).createVariable();
-		zero.setZero();
-
-		final Cursor<M> maskCursor = Views.flatIterable(mask).cursor();
-		final Cursor<T> sliceCursor = Views.flatIterable(slice).cursor();
-		while (sliceCursor.hasNext()) {
-			sliceCursor.fwd();
-			if (maskCursor.next().valueEquals(zero))
-				sliceCursor.get().set(value);
-		}
-	}
-
-
-	private static <M extends RealType<M>> RandomAccessibleInterval<FloatType> inpaintCost(
-			final RandomAccessibleInterval<FloatType> cost,
-			final RandomAccessibleInterval<M> mask) {
-
-		final ArrayList<ArrayImg<FloatType, FloatArray>> slices = new ArrayList<>();
-		for (long z = cost.min(2); z <= cost.max(2); ++z) {
-			final FloatProcessor fpSlice = Util.materialize(Views.hyperSlice(cost, 2, z));
-			final ArrayImg<FloatType, FloatArray> slice = ArrayImgs.floats((float[])fpSlice.getPixels(), fpSlice.getWidth(), fpSlice.getHeight());
-			maskSlice(slice, mask, new FloatType(Float.NaN));
-			InpaintMasked.run(fpSlice);
-			slices.add(slice);
-		}
-
-		final long[] min = new long[cost.numDimensions()];
-		cost.min(min);
-		return Views.translate(Views.stack(slices), min);
-	}
-
-
-	private static <M extends RealType<M>> RandomAccessibleInterval<FloatType> inpaintHeightField(
-			final RandomAccessibleInterval<FloatType> heightField,
-			final RandomAccessibleInterval<M> mask) {
-
-		final FloatProcessor fpSlice = Util.materialize(heightField);
-		final ArrayImg<FloatType, FloatArray> slice =
-				ArrayImgs.floats(
-						(float[])fpSlice.getPixels(),
-						fpSlice.getWidth(),
-						fpSlice.getHeight());
-		maskSlice(slice, mask, new FloatType(Float.NaN));
-		InpaintMasked.run(fpSlice);
-
-		return Views.translate(
-				slice,
-				Intervals.minAsLongArray(mask));
-	}
-
-
-	private static <T extends RealType<T>, M extends RealType<M>> double[] sumWeightedValues(
-			final IterableInterval<T> values,
-			final IterableInterval<M> weights) {
-
-		final RealSum valueSum = new RealSum();
-		final RealSum weightSum = new RealSum();
-
-		final Cursor<M> weightsCursor = weights.cursor();
-		final Cursor<T> valuesCursor = values.cursor();
-		while (valuesCursor.hasNext()) {
-			final double weight = weightsCursor.next().getRealDouble();
-			weightSum.add(weight);
-			valueSum.add(valuesCursor.next().getRealDouble() * weight);
-
-			if (Double.isNaN(valuesCursor.get().getRealDouble()))
-				System.out.println(weight);
-		}
-		return new double[]{valueSum.getSum(), weightSum.getSum()};
-	}
-
-
-	private static <T extends RealType<T>, M extends RealType<M>> double weightedAverage(
-			final IterableInterval<T> values,
-			final IterableInterval<M> weights) {
-
-		final double[] sums = sumWeightedValues(values, weights);
-		return sums[0] / sums[1];
+		AbstractSurfaceFit.maskSlice(slice, mask, value);
 	}
 
 
@@ -333,312 +222,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 	}
 
 
-
-	/**
-	 * Extract a single surface.
-	 *
-	 * Stolen from https://github.com/JaneliaSciComp/SurfaceFit/blob/master/src/main/java/net/preibisch/surface/Test.java
-	 *
-	 * @param <T>
-	 * @param cost
-	 * @param maxDz max delta z, default = 1, constraint on the surface altitude change from one pixel to another
-	 * @return
-	 */
-	private static <T extends RealType<T>> RandomAccessibleInterval<IntType> extractSurface(
-			final RandomAccessibleInterval<T> cost,
-			final int maxDz) {
-
-		final int n = cost.numDimensions();
-
-		assert (n == 3) :"number of dimensions = 3 required.";
-
-		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<T>();
-
-		ZSurface_detector.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
-
-		ZSurface_detector.Process();
-
-		final Img<IntType> heightField =  ZSurface_detector.get_Altitude_MapInt(1);
-
-		return Views.translate(heightField, cost.min(0), cost.min(1));
-	}
-
-
-	/**
-	 * Extract a single surface.
-	 *
-	 * Stolen from https://github.com/JaneliaSciComp/SurfaceFit/blob/master/src/main/java/net/preibisch/surface/Test.java
-	 *
-	 * @param <T>
-	 * @param cost
-	 * @param maxDz max delta z, default = 1, constraint on the surface altitude change from one pixel to another
-	 * @param minDist Min_distance between surfaces (in pixel), default = 3
-	 * @param maxDist Max_distance between surfaces (in pixel), default = 15
-	 * @param numSurfaces number of surfaces
-	 * @return
-	 */
-	private static <T extends RealType<T>> RandomAccessibleInterval<IntType>[] extractSurfaces(
-			final RandomAccessibleInterval<T> cost,
-			final int maxDz,
-			final int minDist,
-			final int maxDist,
-			final int numSurfaces) {
-
-		final int n = cost.numDimensions();
-
-		assert (n == 3) :"number of dimensions = 3 required.";
-
-		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<T>();
-
-		for (int i = 0; i < numSurfaces; ++i)
-			ZSurface_detector.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
-
-		for (int i = 0; i < numSurfaces; ++i) {
-			for (int j = i + 1; j < numSurfaces; ++j) {
-				System.out.println("Adding constraints for " + (i + 1) + ", " + (j + 1));
-				ZSurface_detector.Add_NoCrossing_Constraint_Between_Surfaces(i + 1, j + 1, minDist, maxDist);
-			}
-		}
-
-		ZSurface_detector.Process();
-
-		@SuppressWarnings("unchecked")
-		final RandomAccessibleInterval<IntType>[] heightFields = new RandomAccessibleInterval[numSurfaces];
-
-		for (int i = 0; i < numSurfaces; ++i) {
-			System.out.println(i);
-
-			final Img<IntType> heightMap =  ZSurface_detector.get_Altitude_MapInt(i + 1);
-			heightFields[i] = Views.translate(heightMap, cost.min(0), cost.min(1));
-		}
-
-		return heightFields;
-	}
-
-
-	/**
-	 *
-	 * @param <T>
-	 * @param <M>
-	 * @param transformedCost
-	 * @param mask serves as both mask and target interval (don't forget the offsets)
-	 * @param heightFieldScaled
-	 * @param offsetZScaledAvg
-	 * @param padding
-	 * @param maxStepSize
-	 * @return
-	 */
-	private static <
-					T extends RealType<T>,
-					M extends RealType<M>> RandomAccessibleInterval<FloatType> calculateHeightField(
-							final RandomAccessible<T> transformedCost,
-							final RandomAccessibleInterval<M> mask,
-							final RealRandomAccessible<DoubleType> heightFieldScaled,
-							final double offsetZScaledAvg,
-							final long padding,
-							final int maxStepSize) {
-
-		final long min = (long)Math.floor(offsetZScaledAvg - padding);
-
-		final RandomAccessibleInterval<T> cropTransformCost = Views.interval(
-				transformedCost,
-				new long[] {mask.min(0), mask.min(1), min},
-				new long[] {mask.max(0), mask.max(1), min + padding * 2 - 1});
-
-		//ImageJFunctions.show( cropTransformCost, "cropTransformCost" );
-
-		final RandomAccessibleInterval<FloatType> inpaintedCropTransformCost = inpaintCost(
-				Converters.convert(
-						cropTransformCost,
-						(a, b) -> b.set(a.getRealFloat()),
-						new FloatType()),
-				mask);
-
-		//ImageJFunctions.show( inpaintedCropTransformCost, "inpaintedCropTransformCost" );
-
-		final RandomAccessibleInterval<IntType> heightFieldUpdate = extractSurface(
-				inpaintedCropTransformCost,
-				maxStepSize);
-
-		//ImageJFunctions.show( heightFieldUpdate, "heightFieldUpdate" );
-		System.out.println("height field update " + net.imglib2.util.Util.printInterval(heightFieldUpdate));
-
-		final RandomAccessibleInterval<DoubleType> doubleFixedHeightField = Converters.convert(
-				heightFieldUpdate,
-				(a, b) -> b.setReal(a.get() - 1 - padding),
-				new DoubleType());
-
-		final RandomAccessibleInterval<FloatType> updatedMinField = Converters.convert(
-			Views.collapseReal(
-					Views.stack(
-						Views.interval(
-								Views.raster(heightFieldScaled),
-								heightFieldUpdate),
-						doubleFixedHeightField)),
-			(a, b) -> b.set(a.get(0).getRealFloat() + a.get(1).getRealFloat()),
-			new FloatType());
-
-		//ImageJFunctions.show( updatedMinField, "updatedMinField" );
-		//SimpleMultiThreading.threadHaltUnClean();
-		return inpaintHeightField(
-				updatedMinField,
-				mask);
-	}
-
-
-	/**
-	 * Generate an updated min height field for a cost function warped by
-	 * a given min and max height field that are usually lower scale.
-	 *
-	 * @param <T>
-	 * @param cost at target resolution
-	 * @param mask serves as both mask and target interval in x,y (don't forget the offsets)
-	 *
-	 * @return
-	 */
-	public static <
-					T extends RealType<T>,
-					M extends RealType<M>,
-					F extends RealType<F>> RandomAccessibleInterval<FloatType>[] initHeightFields(
-			final RandomAccessibleInterval<T> cost,
-			final RandomAccessibleInterval<M> mask,
-			final int maxStepSize,
-			final int minDistance,
-			final int maxDistance,
-			final int numSurfaces) {
-
-		System.out.println( "initHeightFields" );
-		System.out.println( "maxStepSize: " + maxStepSize);
-		System.out.println( "minDistance:" + minDistance);
-		System.out.println( "maxDistance: " + maxDistance );
-		
-		final long min = (long)Math.floor(cost.min(2));
-
-		final RandomAccessibleInterval<IntType>[] intHeightFields = extractSurfaces(
-				cost,
-				maxStepSize,
-				minDistance,
-				maxDistance,
-				numSurfaces);
-
-		@SuppressWarnings("unchecked")
-		final RandomAccessibleInterval<FloatType>[] heightFields = new RandomAccessibleInterval[numSurfaces];
-
-		for (int i = 0; i < numSurfaces; ++i) {
-
-			final RandomAccessibleInterval<FloatType> doubleFixedHeightField = Converters.convert(
-					intHeightFields[i],
-					(a, b) -> b.setReal(a.get() - 1 + min),
-					new FloatType());
-
-			heightFields[i] = inpaintHeightField(doubleFixedHeightField, mask);
-		}
-
-		return heightFields;
-	}
-
-
-	/**
-	 * Generate an updated min height field for a cost function warped by
-	 * a given min and max height field that are usually lower scale.
-	 *
-	 * @param <T>
-	 * @param cost at target resolution
-	 * @param mask serves as both mask and target interval in x,y (don't forget the offsets)
-	 * @param minField in scaled and shifted z-coordinates according to scale
-	 * @param maxField in scaled and shifted z-coordinates according to scale
-	 * @param minAvg weighted average of minField
-	 * @param maxAvg weighted average of maxField
-	 * @param scale scale factors transforming minFIeld and maxField to cost
-	 * @param padding range of the cost function around the prior min face
-	 * @param multiSem different outofbounds required for both types of em scope
-	 *
-	 * @return
-	 */
-	public static <
-					T extends RealType<T>,
-					M extends RealType<M>,
-					F extends RealType<F>> ValuePair<RandomAccessibleInterval<FloatType>, RandomAccessibleInterval<FloatType>> updateHeightFields(
-			final RandomAccessibleInterval<T> cost,
-			final RandomAccessibleInterval<M> mask,
-			final RandomAccessibleInterval<F> minField,
-			final RandomAccessibleInterval<F> maxField,
-			final double minAvg,
-			final double maxAvg,
-			final double[] scale,
-			final long padding,
-			final int maxStepSize,
-			final boolean multiSem ) {
-
-		//System.out.println( "minAvg: " + minAvg );
-		//System.out.println( "maxAvg: " + maxAvg );
-		//System.out.println( "scale: " + net.imglib2.util.Util.printCoordinates( scale ) );
-		//System.out.println( "padding: " + padding );
-		//System.out.println( "maxStepSize: " + maxStepSize );
-
-		final RealRandomAccessible<DoubleType> minFieldScaled =
-				Transform.scaleAndShiftHeightField(
-						Transform.scaleAndShiftHeightFieldValues(
-								minField,
-								scale[2],
-								0),
-						Arrays.copyOf(scale, 2));
-
-		//ImageJFunctions.show(Views.interval(Views.raster(minFieldScaled), cost), "min field scaled");
-
-		final RealRandomAccessible<DoubleType> maxFieldScaled =
-				Transform.scaleAndShiftHeightField(
-						Transform.scaleAndShiftHeightFieldValues(
-								maxField,
-								scale[2],
-								0),
-						Arrays.copyOf(scale, 2));
-
-		//ImageJFunctions.show(Views.interval(Views.raster(maxFieldScaled), cost), "max field scaled");
-
-		final double offsetZScaledMinAvg = (minAvg + 0.5) * scale[2] - 0.5;
-		final double offsetZScaledMaxAvg = (maxAvg + 0.5) * scale[2] - 0.5;
-
-		//System.out.println( "offsetZScaledMinAvg: " + offsetZScaledMinAvg );
-		//System.out.println( "offsetZScaledMaxAvg: " + offsetZScaledMaxAvg );
-
-		final FlattenTransform<DoubleType> flatteningTransform =
-				new FlattenTransform<>(
-						minFieldScaled,
-						maxFieldScaled,
-						offsetZScaledMinAvg,
-						offsetZScaledMaxAvg);
-
-		final RealTransformRandomAccessible<T, ? extends RealTransform> transformedCost = RealViews.transform(
-				Views.interpolate(
-						multiSem ? Views.extendValue(cost,255) : Views.extendBorder(cost),
-						//Views.extendBorder(cost), // TODO: this is a problem at the borders since the multi-sem cost function tends to be the same across all pixels in z=0
-						new NLinearInterpolatorFactory<>()),
-				flatteningTransform);
-
-		//ImageJFunctions.show(Views.interval(Views.raster(transformedCost), cost), "transformed cost");
-
-		final RandomAccessibleInterval<FloatType> updatedMinField = calculateHeightField(
-				transformedCost,
-				mask,
-				minFieldScaled,
-				offsetZScaledMinAvg,
-				padding,
-				maxStepSize);
-
-		final RandomAccessibleInterval<FloatType> updatedMaxField = calculateHeightField(
-				transformedCost,
-				mask,
-				maxFieldScaled,
-				offsetZScaledMaxAvg,
-				padding,
-				maxStepSize);
-
-		return new ValuePair<>(updatedMinField, updatedMaxField);
-	}
-
-
-	private static boolean maskEmpty(final Iterable<UnsignedByteType> mask) {
+	static boolean maskEmpty(final Iterable<UnsignedByteType> mask) {
 
 		for (final UnsignedByteType t : mask)
 			if (t.get() != 0)
@@ -648,54 +232,34 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 
 	/**
-	 * Update the height field for a block.
+	 * Update the height fields for a block.
 	 *
-	 * @param n5CostPath n5 container for cost, input only
-	 * @param n5FieldPath n5 container for height fields, both in put and output
-	 * @param costDataset
-	 * @param heightFieldGroup input height field group
+	 * @param fullCost the cost with the surface normal as dimension 2
+	 * @param priors the height fields to start from
+	 * @param scale size of a pixel of priors in pixels of cost, per dimension
+	 * @param n5Field n5 container for the output height fields
 	 * @param heightFieldGroupOutput output height field group
-	 * @param blockMinOut 2D min coordinates of the out put block
+	 * @param blockMinOut 2D min coordinates of the output block
 	 * @param blockSizeOut 2D size of the output block
 	 * @param blockPadding 2D padding of the output block for processing
-	 * @param padding padding in z around the previous surface
 	 * @param maxStepSize maximum z step size for surface update in output space
-	 * @param multisem different parameters depending on the type of em scope
+	 * @param fit how to update the height fields
 	 *
 	 * @return value and weight sums of the updated height fields (can be all 0 if everything is masked)
-	 *
-	 * @throws IOException if something goes wrong with the n5 containers
 	 */
 	public static double[][] processBlock(
-			final String n5CostPath,
-			final String n5FieldPath,
-			final String costDataset,
-			final String heightFieldGroup,
+			final RandomAccessibleInterval<UnsignedByteType> fullCost,
+			final List<HeightField> priors,
+			final double[] scale,
+			final N5Writer n5Field,
 			final String heightFieldGroupOutput,
 			final long[] blockMinOut,
 			final long[] blockSizeOut,
 			final long[] blockPadding,
-			final long padding,
 			final int maxStepSize,
-			final boolean multisem ) throws IOException {
+			final SurfaceFit fit ) {
 
-		final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
-		final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
-
-		@SuppressWarnings("unchecked")
-		final RandomAccessibleInterval<UnsignedByteType> fullCost;
-
-		if ( multisem )
-		{
-			fullCost = (RandomAccessibleInterval<UnsignedByteType>)wrap( N5Utils.open(n5Cost, costDataset) );
-		}
-		else
-		{
-			fullCost = Views.permute(
-					(RandomAccessibleInterval<UnsignedByteType>)wrap( N5Utils.open(n5Cost, costDataset) ),
-					1,
-					2);
-		}
+		final long start = System.currentTimeMillis();
 
 		final long[] blockMin = new long[blockMinOut.length];
 		Arrays.setAll(
@@ -723,48 +287,19 @@ public class SparkSurfaceFit implements Callable<Void>{
 							fullCost.max(2)});
 		final RandomAccessibleInterval<UnsignedByteType> mask = costMask(cost);
 
+		final List<String> names = fit.surfaceNames();
+
 		if (maskEmpty(Views.iterable(mask)))
-			return new double[][] {{0, 0}, {0, 0}};
-
-		final double[] downsamplingFactorsXZY = n5Cost.getAttribute(costDataset, "downsamplingFactors", double[].class);
-		final double[] downsamplingFactors = new double[]{
-				downsamplingFactorsXZY[0],
-				downsamplingFactorsXZY[multisem ? 1 : 2],
-				downsamplingFactorsXZY[multisem ? 2 : 1]};
-
-		final RandomAccessibleInterval<FloatType> minField = N5Utils.open(n5Field, heightFieldGroup + "/min");
-		final RandomAccessibleInterval<FloatType> maxField = N5Utils.open(n5Field, heightFieldGroup + "/max");
-		final double minAvg = n5Field.getAttribute(heightFieldGroup + "/min", "avg", double.class);
-		final double maxAvg = n5Field.getAttribute(heightFieldGroup + "/max", "avg", double.class);
-
-		final double[] downsamplingHeightField = n5Field.getAttribute(heightFieldGroup, "downsamplingFactors", double[].class);
-		final double[] scale = new double[] {
-				downsamplingHeightField[0] / downsamplingFactors[0],
-				downsamplingHeightField[1] / downsamplingFactors[1],
-				downsamplingHeightField[2] / downsamplingFactors[2]};
-
-		final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
-		final int oldMaxStepSize = (int)Math.max(1, Math.round(dzScale * 0.25));
-		final int oldPadding = 8 * (int)Math.round(scale[2]) * 2 + 1;
-
-		System.out.println("step size: old = " + oldMaxStepSize + ", new = " + maxStepSize);
-		System.out.println("padding: old = " + oldPadding + ", new = " + padding);
-
-		System.out.println("scale " + Arrays.toString(scale));
+			return new double[names.size()][2];
 
 		System.out.println("mask " + net.imglib2.util.Util.printInterval(mask));
 
-		final ValuePair<RandomAccessibleInterval<FloatType>, RandomAccessibleInterval<FloatType>> fields = updateHeightFields(
-				cost,
-				mask,
-				minField,
-				maxField,
-				minAvg,
-				maxAvg,
-				scale,
-				padding,
-				maxStepSize,
-				multisem );
+		// the mask needs all of the cost, so the cost is read by now
+		final long read = System.currentTimeMillis();
+
+		final List<RandomAccessibleInterval<FloatType>> fields = fit.refine(cost, mask, priors, scale, maxStepSize);
+
+		final long fitted = System.currentTimeMillis();
 
 		final FinalInterval cropInterval = new FinalInterval(
 				blockMinOut,
@@ -773,37 +308,34 @@ public class SparkSurfaceFit implements Callable<Void>{
 						Math.min(mask.max(1), blockSizeOut[1] + blockMinOut[1] - 1)
 				});
 
-		System.out.println("crop interval " + net.imglib2.util.Util.printInterval(cropInterval) + " from " + net.imglib2.util.Util.printInterval(fields.getA()));
+		System.out.println("crop interval " + net.imglib2.util.Util.printInterval(cropInterval) + " from " + net.imglib2.util.Util.printInterval(fields.get(0)));
 
-		final IntervalView<FloatType> minFieldOut = Views.interval(fields.getA(), cropInterval);
-		final IntervalView<FloatType> maxFieldOut = Views.interval(fields.getB(), cropInterval);
+		final double[][] sums = new double[names.size()][];
+		for (int i = 0; i < sums.length; ++i) {
+			final IntervalView<FloatType> fieldOut = Views.interval(fields.get(i), cropInterval);
+			final String fieldOutName = heightFieldGroupOutput + "/" + names.get(i);
 
-		final String minFieldOutName = heightFieldGroupOutput + "/min";
-		final String maxFieldOutName = heightFieldGroupOutput + "/max";
+			N5Utils.saveBlock(
+					fieldOut,
+					n5Field,
+					fieldOutName,
+					n5Field.getDatasetAttributes(fieldOutName));
 
-		N5Utils.saveBlock(
-				minFieldOut,
-				n5Field,
-				minFieldOutName,
-				n5Field.getDatasetAttributes(minFieldOutName));
-		N5Utils.saveBlock(
-				maxFieldOut,
-				n5Field,
-				maxFieldOutName,
-				n5Field.getDatasetAttributes(maxFieldOutName));
+			sums[i] = sumWeightedValues(
+					Views.flatIterable(fieldOut),
+					Views.flatIterable(mask));
+		}
 
-		return new double[][] {
-				sumWeightedValues(
-						Views.flatIterable(minFieldOut),
-						Views.flatIterable(mask)),
-				sumWeightedValues(
-						Views.flatIterable(maxFieldOut),
-						Views.flatIterable(mask))};
+		System.out.println("block " + Arrays.toString(blockMinOut) + ": read and mask " + (read - start) +
+				" ms, fit " + (fitted - read) + " ms, write " + (System.currentTimeMillis() - fitted) + " ms");
+
+		return sums;
 	}
 
 
 	/**
-	 * Update the height field by splitting into blocks.
+	 * Update the height fields by splitting into blocks. The containers, the cost and the prior height fields are
+	 * opened once per partition.
 	 *
 	 * @param n5CostPath n5 container for cost, input only
 	 * @param n5FieldPath n5 container for height fields, both in put and output
@@ -812,9 +344,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 * @param heightFieldGroupOutput output height field group
 	 * @param blockSizeOut 2D size of the output block
 	 * @param blockPadding 2D padding of the output block for processing
-	 * @param multiSem different parameters depending on type of em scope
-	 *
-	 * @throws IOException if something goes wrong with the n5 containers
+	 * @param maxDeltaZ maximum slope of the surfaces in original pixels
+	 * @param normalAxis dimension of the cost along which the surfaces are found (1 or 2)
+	 * @param fit how to update the height fields
 	 */
 	public static void updateHeightFields(
 			final JavaSparkContext sc,
@@ -826,8 +358,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final long[] blockSizeOut,
 			final long[] blockPadding,
 			final double maxDeltaZ,
-			final int maxDeltaZTimes,
-			final boolean multiSem ) throws IOException {
+			final int normalAxis,
+			final SurfaceFit fit ) throws IOException {
 
         final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
         final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
@@ -841,35 +373,34 @@ public class SparkSurfaceFit implements Callable<Void>{
 		}
 		final long[] dimensions = new long[] {
 				dimensionsXZY[0],
-				dimensionsXZY[multiSem ? 1 : 2],
-				dimensionsXZY[multiSem ? 2 : 1]};
+				dimensionsXZY[3 - normalAxis],
+				dimensionsXZY[normalAxis]};
 		final double[] downsamplingFactorsXZY = n5Cost.getAttribute(costDataset, "downsamplingFactors", double[].class);
 		if (downsamplingFactorsXZY == null) {
 			throw new IllegalArgumentException("downsamplingFactors attribute missing from costDataset " + costDataset);
 		}
-		final double[] downsamplingFactors = new double[] {
-				downsamplingFactorsXZY[0],
-				downsamplingFactorsXZY[multiSem ? 1 : 2],
-				downsamplingFactorsXZY[multiSem ? 2 : 1]};
+		final double[] downsamplingFactors = normalLast(downsamplingFactorsXZY, normalAxis);
 		final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
 		final int maxStepSize = (int)Math.max(1, Math.round(dzScale * maxDeltaZ));
-		final int padding;
-
-		/*
-		// from callSingle()
-		if ( multiSem )
-			padding = 2 * (int)Math.round(scale[2]) * 2 + 1;
-		else
-			padding = 8 * (int)Math.round(scale[2]) * 2 + 1;
-		*/
-
-		if ( multiSem )
-			padding = Math.max(maxStepSize + 2, Math.max(5, maxStepSize * maxDeltaZTimes + 1));
-		else
-			padding = Math.max(15, Math.max(maxStepSize + 2, maxStepSize * maxDeltaZTimes + 1));
 
 		System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
-		System.out.println("max step size " + maxStepSize + ", z-padding with " + padding + "px");
+		System.out.println("max step size " + maxStepSize);
+
+		final double[] downsamplingHeightField = n5Field.getAttribute(heightFieldGroup, "downsamplingFactors", double[].class);
+		final double[] scale = new double[] {
+				downsamplingHeightField[0] / downsamplingFactors[0],
+				downsamplingHeightField[1] / downsamplingFactors[1],
+				downsamplingHeightField[2] / downsamplingFactors[2]};
+		System.out.println("scale " + Arrays.toString(scale));
+
+		// a block needs the chunks of cost that it overlaps, over the full extent of the surface normal
+		final DatasetAttributes costAttributes = n5Cost.getDatasetAttributes(costDataset);
+		final int[] chunkSize = costAttributes.getBlockSize();
+		final int chunksPerBlock =
+				(int)((blockSizeOut[0] + 2 * blockPadding[0] - 1) / chunkSize[0] + 2) *
+				(int)((blockSizeOut[1] + 2 * blockPadding[1] - 1) / chunkSize[3 - normalAxis] + 2) *
+				(int)((dimensions[2] - 1) / chunkSize[normalAxis] + 1);
+		final DataType costDataType = costAttributes.getDataType();
 
 		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
 			n5Field.createGroup(heightFieldGroupOutput);
@@ -881,12 +412,11 @@ public class SparkSurfaceFit implements Callable<Void>{
 						blockSizeOutInt,
 						DataType.FLOAT32,
 						new GzipCompression());
-		final String minDataset = heightFieldGroupOutput + "/min";
-		final String maxDataset = heightFieldGroupOutput + "/max";
-		N5RetryUtil.executeMetadataWriteWithRetry(() -> n5Field.createDataset(minDataset, attributes),
-												  "create " + minDataset);
-		N5RetryUtil.executeMetadataWriteWithRetry(() -> n5Field.createDataset(maxDataset, attributes),
-												  "create " + maxDataset);
+		final List<String> names = fit.surfaceNames();
+		for (final String name : names) {
+			final String dataset = heightFieldGroupOutput + "/" + name;
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> n5Field.createDataset(dataset, attributes), "create " + dataset);
+		}
 
 		final JavaRDD<long[][]> grid = sc.parallelize(
 				Grid.create(
@@ -894,20 +424,34 @@ public class SparkSurfaceFit implements Callable<Void>{
 						new int[] {
 								(int)blockSizeOut[0],
 								(int)blockSizeOut[1]}));
-		final JavaRDD<double[][]> avgs =
-				grid.map(cell ->
-					processBlock(
-							n5CostPath,
-							n5FieldPath,
-							costDataset,
-							heightFieldGroup,
-							heightFieldGroupOutput,
-							cell[0],
-							cell[1],
-							blockPadding,
-							padding,
-							maxStepSize,
-							multiSem));
+		final JavaRDD<double[][]> avgs = grid.mapPartitions(cells -> {
+
+			final N5Reader n5CostLocal = N5Util.createN5Reader(n5CostPath);
+			final N5Writer n5FieldLocal = N5Util.createN5Writer(n5FieldPath);
+			final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(
+					wrap(N5Utils.openWithBoundedSoftRefCache(n5CostLocal, costDataset, chunksPerBlock), costDataType),
+					normalAxis);
+			final List<HeightField> priors = new ArrayList<>();
+			for (final String name : names)
+				priors.add(HeightField.open(n5FieldLocal, heightFieldGroup + "/" + name));
+
+			final List<double[][]> sums = new ArrayList<>();
+			while (cells.hasNext()) {
+				final long[][] cell = cells.next();
+				sums.add(processBlock(
+						cost,
+						priors,
+						scale,
+						n5FieldLocal,
+						heightFieldGroupOutput,
+						cell[0],
+						cell[1],
+						blockPadding,
+						maxStepSize,
+						fit));
+			}
+			return sums.iterator();
+		});
 
 		final double[][] sumAvgs = avgs.reduce((a, b) -> {
 
@@ -920,425 +464,79 @@ public class SparkSurfaceFit implements Callable<Void>{
 		});
 
 		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-			n5Field.setAttribute(minDataset, "avg", sumAvgs[0][0] / sumAvgs[0][1]);
-			n5Field.setAttribute(maxDataset, "avg", sumAvgs[1][0] / sumAvgs[1][1]);
+			for (int i = 0; i < sumAvgs.length; ++i)
+				n5Field.setAttribute(heightFieldGroupOutput + "/" + names.get(i), "avg", sumAvgs[i][0] / sumAvgs[i][1]);
 		}, "set avg for " + heightFieldGroupOutput);
+
+		n5Cost.close();
+		n5Field.close();
 	}
 
 
-	@SuppressWarnings("unchecked")
-	public Void callSingle() throws IOException {
-
-		new ImageJ();
-        final N5Reader n5 = N5Util.createN5Reader(n5Path);
-
-		//final SparkConf conf = new SparkConf().setAppName(getClass().getCanonicalName());
-		//final JavaSparkContext sc = new JavaSparkContext(conf);
-		//sc.setLogLevel("ERROR");
-
-
-		/* visualization */
-
-		/*
-		 * raw data
-		 */
-		int numScales = 8;
-		double[][] scales = null;
-		boolean useVolatile = false;
-		BdvOptions options = null;
-		BdvStackSource<?> bdv = null;
-		SharedQueue queue = null;
-		RandomAccessibleInterval<UnsignedByteType>[] rawMipmaps = null;
-		FinalVoxelDimensions voxelDimensions = null;
-
-		if( useVisualization ) {
-			final int numProc = Runtime.getRuntime().availableProcessors();
-			queue = new SharedQueue(Math.min(24, Math.max(1, numProc - 2)));
-
-			numScales = n5.list(rawGroup).length;
-			scales = new double[numScales][];
-			rawMipmaps = new RandomAccessibleInterval[numScales];
-			for (int s = 0; s < numScales; ++s) {
-
-				final String mipmapName = rawGroup + "/s" + s;
-				rawMipmaps[s] = Views.permute((RandomAccessibleInterval<UnsignedByteType>) wrap( N5Utils.openVolatile(n5, mipmapName) ), 1, 2);
-				double[] scale = n5.getAttribute(mipmapName, "downsamplingFactors", double[].class);
-				if (scale == null)
-					scale = new double[]{1, 1, 1};
-
-				scales[s] = scale;
-			}
-
-			voxelDimensions = new FinalVoxelDimensions("px", 1, 1, 1);
-
-			useVolatile = true;
-
-			final RandomAccessibleIntervalMipmapSource<UnsignedByteType> rawMipmapSource = new RandomAccessibleIntervalMipmapSource<>(
-					rawMipmaps,
-					new UnsignedByteType(),
-					scales,
-					voxelDimensions,
-					"raw");
-
-			options = BdvOptions.options().screenScales(new double[]{0.5}).numRenderingThreads(10);
-
-			bdv = null;
-
-			bdv = Show.mipmapSource(useVolatile ? rawMipmapSource.asVolatile(queue) : rawMipmapSource, bdv, options.addTo(bdv));
-		}
-
-
-
-		/* initialize */
-		double minAvg;
-		double maxAvg;
-
-		final double[] downsamplingFactors;
-
-		RandomAccessibleInterval<FloatType> minField;
-		RandomAccessibleInterval<FloatType> maxField;
-		{
-            final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
-
-			final String dataset = inGroup + "/s" + firstScaleIndex;
-			final RandomAccessibleInterval<UnsignedByteType> cost = wrap( N5Utils.openVolatile(n5, dataset) );
-			final RandomAccessibleInterval<UnsignedByteType> permutedCost = multiSem ? cost : Views.permute(cost, 1, 2);
-			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(permutedCost);
-			final RandomAccessibleInterval<FloatType> inpaintedCost = inpaintCost(
-					Converters.convert(
-								permutedCost,
-								(a, b) -> b.set(a.getRealFloat()),
-								new FloatType()),
-					mask);
-
-			//ImageJFunctions.show( cost ).setTitle( "cost" );
-			//ImageJFunctions.show( mask ).setTitle( "mask" );
-			//ImageJFunctions.show( inpaintedCost ).setTitle( "inpainted cost" );
-			final double[] downsamplingFactorsXZY = n5.getAttribute(dataset, "downsamplingFactors", double[].class);
-
-			downsamplingFactors = new double[ 3 ];
-			downsamplingFactors[0] = downsamplingFactorsXZY[0];
-			downsamplingFactors[1] = downsamplingFactorsXZY[multiSem ? 1 : 2];
-			downsamplingFactors[2] = downsamplingFactorsXZY[multiSem ? 2 : 1];
-
-			final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
-
-			System.out.println( "dzScale: " + downsamplingFactors[0] + "/" + downsamplingFactors[2 ] + "=" + dzScale );
-
-			final RandomAccessibleInterval<FloatType>[] heightFields = initHeightFields(
-					inpaintedCost,
-					mask,
-					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
-					(int)Math.ceil(minDistance / downsamplingFactors[2]),
-					Math.min((int)inpaintedCost.dimension(2) - 1, (int)Math.ceil(maxDistance / downsamplingFactors[2])),
-					2);
-
-			minAvg = weightedAverage(Views.iterable(heightFields[0]), Views.iterable(mask));
-			maxAvg = weightedAverage(Views.iterable(heightFields[1]), Views.iterable(mask));
-
-			ImageJFunctions.show( heightFields[ 0 ], "heightFields[ 0 ]" );
-			ImageJFunctions.show( heightFields[ 1 ], "heightFields[ 1 ]" );
-
-			if (minAvg > maxAvg) {
-				final double a = minAvg;
-				minAvg = maxAvg;
-				maxAvg = a;
-				minField = heightFields[1];
-				maxField = heightFields[0];
-			} else {
-				minField = heightFields[0];
-				maxField = heightFields[1];
-			}
-
-			System.out.println(minAvg + ", " + maxAvg);
-
-			final String groupName = outGroup + "/s" + firstScaleIndex;
-			// final copies for the retry lambdas
-			final double[] groupFactors = downsamplingFactors;
-			final RandomAccessibleInterval<FloatType> minFieldOut = minField;
-			final RandomAccessibleInterval<FloatType> maxFieldOut = maxField;
-			final double minAvgOut = minAvg;
-			final double maxAvgOut = maxAvg;
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				n5Writer.createGroup(groupName);
-				n5Writer.setAttribute(groupName, "downsamplingFactors", groupFactors);
-			}, "create " + groupName);
-			final String minDataset = groupName + "/min";
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				N5Utils.save(minFieldOut, n5Writer, minDataset, new int[] {1024, 1024}, new GzipCompression());
-				n5Writer.setAttribute(minDataset, "avg", minAvgOut);
-			}, "save " + minDataset);
-			final String maxDataset = groupName + "/max";
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				N5Utils.save(maxFieldOut, n5Writer, maxDataset, new int[] {1024, 1024}, new GzipCompression());
-				n5Writer.setAttribute(maxDataset, "avg", maxAvgOut);
-			}, "save " + maxDataset);
-		}
-
-		//SimpleMultiThreading.threadHaltUnClean();
-
-		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
-
-			final String dataset = inGroup + "/s" + s;
-			final RandomAccessibleInterval<UnsignedByteType> cost = wrap( N5Utils.openVolatile(n5, dataset) );
-			final RandomAccessibleInterval<UnsignedByteType> permutedCost = multiSem ? cost : Views.permute(cost, 1, 2);
-			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(permutedCost);
-			final RandomAccessibleInterval<FloatType> inpaintedCost = inpaintCost(
-					Converters.convert(
-								permutedCost,
-								(a, b) -> b.set(a.getRealFloat()),
-								new FloatType()),
-					mask);
-
-			ImageJFunctions.show( cost ).setTitle( "cost s/"+s );
-			//ImageJFunctions.show( mask ).setTitle( "mask s/"+s );
-			//ImageJFunctions.show( inpaintedCost ).setTitle( "inpainted cost s/"+s );
-
-			final double[] newDownsamplingFactorsXZY = n5.getAttribute(dataset, "downsamplingFactors", double[].class);
-			final double[] scale = new double[] {
-					downsamplingFactors[0] / newDownsamplingFactorsXZY[0],
-					downsamplingFactors[1] / newDownsamplingFactorsXZY[ multiSem ? 1 : 2],
-					downsamplingFactors[2] / newDownsamplingFactorsXZY[ multiSem ? 2 : 1]};
-			downsamplingFactors[0] = newDownsamplingFactorsXZY[0];
-			downsamplingFactors[1] = newDownsamplingFactorsXZY[multiSem ? 1 : 2];
-			downsamplingFactors[2] = newDownsamplingFactorsXZY[multiSem ? 2 : 1];
-
-			final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
-
-			final int padding;
-
-			if ( multiSem )
-				padding = 2 * (int)Math.round(scale[2]) * 2 + 1;
-			else
-				padding = 8 * (int)Math.round(scale[2]) * 2 + 1;
-
-			System.out.println("dzScale: " + dzScale);
-			System.out.println("scale: " + Arrays.toString(scale));
-			System.out.println("downsamplingFactors: " +Arrays.toString(downsamplingFactors));
-
-			final double maxDeltaZ = (s == lastScaleIndex ) ? this.finalMaxDeltaZ : this.maxDeltaZ;
-
-			final ValuePair<RandomAccessibleInterval<FloatType>, RandomAccessibleInterval<FloatType>> updatedHeightFields = updateHeightFields(
-					inpaintedCost,
-					mask,
-					minField,
-					maxField,
-					minAvg,
-					maxAvg,
-					scale,
-					padding,
-					(int)Math.max(1, Math.round(dzScale * maxDeltaZ)),
-					multiSem );
-//					(int)Math.round(scale[2]) * 2);
-
-			minField = updatedHeightFields.getA();
-			maxField = updatedHeightFields.getB();
-
-			ImageJFunctions.show(minField, "updated min height field " + s);
-			ImageJFunctions.show(maxField, "updated max height field " + s);
-
-			minAvg = weightedAverage(
-					Views.flatIterable(minField),
-					Views.flatIterable(mask));
-			maxAvg = weightedAverage(
-					Views.flatIterable(maxField),
-					Views.flatIterable(mask));
-
-			System.out.println(minAvg + ", " + maxAvg);
-
-			//SimpleMultiThreading.threadHaltUnClean();
-
-
-			/* visualization again ... */
-
-			if( useVisualization ) {
-				final FlattenTransform<DoubleType> flattenTransform = new FlattenTransform<>(
-						Transform.scaleAndShiftHeightFieldAndValues(minField, downsamplingFactors),
-						Transform.scaleAndShiftHeightFieldAndValues(maxField, downsamplingFactors),
-						(minAvg + 0.5) * downsamplingFactors[2] - 0.5,
-						(maxAvg + 0.5) * downsamplingFactors[2] - 0.5);
-
-				final RandomAccessibleIntervalMipmapSource<UnsignedByteType> mipmapSource =
-						Show.createTransformedMipmapSource(
-								flattenTransform.inverse(),
-								rawMipmaps,
-								scales,
-								voxelDimensions,
-								"" + s);
-
-				final Source<?> volatileMipmapSource;
-				if (useVolatile)
-					volatileMipmapSource = mipmapSource.asVolatile(queue);
-				else
-					volatileMipmapSource = mipmapSource;
-
-				bdv = Show.mipmapSource(volatileMipmapSource, bdv, options.addTo(bdv));
-			}
-		}
-
-
-		//sc.close();
-
-		return null;
-	}
-
-
-//	@Override
-//	public Void call() throws IOException {
-	@SuppressWarnings("unchecked")
-	public Void callSparkAndVisualization() throws IOException {
-
-		if( useVisualization)
-			new ImageJ();
-
-        final N5Reader n5 = N5Util.createN5Reader(n5Path);
+	@Override
+	public Void call() throws IOException {
 
 		final SparkConf conf = new SparkConf().setAppName(getClass().getCanonicalName());
 		final JavaSparkContext sc = new JavaSparkContext(conf);
 		sc.setLogLevel("ERROR");
 
+		callWithSparkContext(sc,
+							 getBlockSize());
 
-		/* visualization */
+		sc.close();
 
-		/*
-		 * raw data
-		 */
+		return null;
+	}
 
-		int numScales = 8;
-		double[][] scales = null;
-		boolean useVolatile = false;
-		BdvOptions options = null;
-		BdvStackSource<?> bdv = null;
-		SharedQueue queue = null;
-		RandomAccessibleInterval<UnsignedByteType>[] rawMipmaps = null;
-		FinalVoxelDimensions voxelDimensions = null;
+	/**
+	 * @param dataType of the dataset that in was opened from
+	 * @return in as uint8
+	 */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	public static RandomAccessibleInterval<UnsignedByteType> wrap(final RandomAccessibleInterval in, final DataType dataType) {
 
-		if( useVisualization ) {
-			final int numProc = Runtime.getRuntime().availableProcessors();
-			queue = new SharedQueue(Math.min(24, Math.max(1, numProc - 2)));
-
-			numScales = n5.list(rawGroup).length;
-			scales = new double[numScales][];
-			rawMipmaps = new RandomAccessibleInterval[numScales];
-			for (int s = 0; s < numScales; ++s) {
-
-				final String mipmapName = rawGroup + "/s" + s;
-				rawMipmaps[s] = Views.permute((RandomAccessibleInterval<UnsignedByteType>) wrap( N5Utils.openVolatile(n5, mipmapName) ), 1, 2);
-				double[] scale = n5.getAttribute(mipmapName, "downsamplingFactors", double[].class);
-				if (scale == null)
-					scale = new double[]{1, 1, 1};
-
-				scales[s] = scale;
-			}
-
-			voxelDimensions = new FinalVoxelDimensions("px", 1, 1, 1);
-
-			useVolatile = true;
-
-			final RandomAccessibleIntervalMipmapSource<UnsignedByteType> rawMipmapSource = new RandomAccessibleIntervalMipmapSource<>(
-					rawMipmaps,
-					new UnsignedByteType(),
-					scales,
-					voxelDimensions,
-					"raw");
-
-			options = BdvOptions.options().screenScales(new double[]{0.5}).numRenderingThreads(10);
-
-			bdv = null;
-
-			bdv = Show.mipmapSource(useVolatile ? rawMipmapSource.asVolatile(queue) : rawMipmapSource, bdv, options.addTo(bdv));
+		switch (dataType) {
+		case UINT8:
+			return in;
+		case UINT16:
+		case UINT32:
+		case UINT64:
+		case INT8:
+		case INT16:
+		case INT32:
+		case INT64:
+			return Converters.convert((RandomAccessibleInterval<IntegerType>)in, (i, o) -> o.setInteger(i.getInteger()), new UnsignedByteType());
+		default:
+			throw new RuntimeException("Unsupported type " + dataType + ". Please implement Converter");
 		}
+	}
 
+	public void callWithSparkContext(final JavaSparkContext sc) throws IOException {
+		callWithSparkContext(sc, new long[] {1024, 1024});
+	}
 
+	public void callWithSparkContext(final JavaSparkContext sc, final long[] blockSize) throws IOException {
 
+		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
+		final int normalAxis = normalAxis(multiSem);
 
-		/* initialize */
-		double minAvg;
-		double maxAvg;
+		// initialize, as a job with one task so that the fit does not run on the driver
+		{ // scope to declare variables with duplicate names
+			System.out.println( "Processing scale: " + firstScaleIndex );
 
-		double[] downsamplingFactors = new double[3];
-
-		RandomAccessibleInterval<FloatType> minField;
-		RandomAccessibleInterval<FloatType> maxField;
-		{
-            final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
-
+			final String n5Path = this.n5Path;
+			final String n5FieldPath = this.n5FieldPath;
 			final String dataset = inGroup + "/s" + firstScaleIndex;
-			final RandomAccessibleInterval<UnsignedByteType> cost = wrap( N5Utils.openVolatile(n5, dataset) );
-			final RandomAccessibleInterval<UnsignedByteType> permutedCost = multiSem ? cost : Views.permute(cost, 1, 2);
-			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(permutedCost);
-			final RandomAccessibleInterval<FloatType> inpaintedCost = inpaintCost(
-					Converters.convert(
-								permutedCost,
-								(a, b) -> b.set(a.getRealFloat()),
-								new FloatType()),
-					mask);
-
-			final double[] downsamplingFactorsXZY = n5.getAttribute(dataset, "downsamplingFactors", double[].class);
-			if ( multiSem )
-			{
-				downsamplingFactors[0] = downsamplingFactorsXZY[0];
-				downsamplingFactors[1] = downsamplingFactorsXZY[1];
-				downsamplingFactors[2] = downsamplingFactorsXZY[2];
-			}
-			else
-			{
-				downsamplingFactors[0] = downsamplingFactorsXZY[0];
-				downsamplingFactors[1] = downsamplingFactorsXZY[2];
-				downsamplingFactors[2] = downsamplingFactorsXZY[1];
-			}
-			final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
-
-			final RandomAccessibleInterval<FloatType>[] heightFields = initHeightFields(
-					inpaintedCost,
-					mask,
-					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
-					(int)Math.ceil(minDistance / downsamplingFactors[2]),
-					Math.min((int)inpaintedCost.dimension(2) - 1, (int)Math.ceil(maxDistance / downsamplingFactors[2])),
-					2);
-
-			minAvg = weightedAverage(Views.flatIterable(heightFields[0]), Views.flatIterable(mask));
-			maxAvg = weightedAverage(Views.flatIterable(heightFields[1]), Views.flatIterable(mask));
-
-			System.out.println(minAvg + ", " + maxAvg);
-
-			if (minAvg > maxAvg) {
-				final double a = minAvg;
-				minAvg = maxAvg;
-				maxAvg = a;
-				minField = heightFields[1];
-				maxField = heightFields[0];
-			} else {
-				minField = heightFields[0];
-				maxField = heightFields[1];
-			}
-
 			final String groupName = outGroup + "/s" + firstScaleIndex;
-			// final copies for the retry lambdas
-			final double[] groupFactors = downsamplingFactors;
-			final RandomAccessibleInterval<FloatType> minFieldOut = minField;
-			final RandomAccessibleInterval<FloatType> maxFieldOut = maxField;
-			final double minAvgOut = minAvg;
-			final double maxAvgOut = maxAvg;
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				n5Writer.createGroup(groupName);
-				n5Writer.setAttribute(groupName, "downsamplingFactors", groupFactors);
-			}, "create " + groupName);
-			final String minDataset = groupName + "/min";
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				N5Utils.save(minFieldOut, n5Writer, minDataset, new int[] {1024, 1024}, new GzipCompression());
-				n5Writer.setAttribute(minDataset, "avg", minAvgOut);
-			}, "save " + minDataset);
-			final String maxDataset = groupName + "/max";
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				N5Utils.save(maxFieldOut, n5Writer, maxDataset, new int[] {1024, 1024}, new GzipCompression());
-				n5Writer.setAttribute(maxDataset, "avg", maxAvgOut);
-			}, "save " + maxDataset);
+			final double initMaxDeltaZ = this.initMaxDeltaZ;
+			sc.parallelize(Collections.singletonList(0), 1).foreach(
+					i -> fitFromScratch(n5Path, n5FieldPath, dataset, groupName, initMaxDeltaZ, normalAxis, fit));
 		}
 
 		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
 
-			final long[] blockSize = new long[] {128, 128};
+			System.out.println( "Processing scale: " + s );
+
 			final long[] blockPadding = new long[] {32, 32};
 
 			final double maxDeltaZ = (s == lastScaleIndex ) ? this.finalMaxDeltaZ : this.maxDeltaZ;
@@ -1353,222 +551,67 @@ public class SparkSurfaceFit implements Callable<Void>{
 					blockSize,
 					blockPadding,
 					maxDeltaZ,
-					2,
-					multiSem );
-
-
-			/* visualization again ... */
-			if( useVisualization ) {
-                final N5Reader n5Field = N5Util.createN5Reader(n5FieldPath);
-				final String groupName = outGroup + "/s" + s;
-				final String minFieldName = groupName + "/min";
-				final String maxFieldName = groupName + "/max";
-
-				minField = N5Utils.open(n5Field, minFieldName);
-				maxField = N5Utils.open(n5Field, maxFieldName);
-
-				downsamplingFactors = n5Field.getAttribute(groupName, "downsamplingFactors", double[].class);
-				minAvg = n5Field.getAttribute(minFieldName, "avg", double.class);
-				maxAvg = n5Field.getAttribute(maxFieldName, "avg", double.class);
-
-				final FlattenTransform<DoubleType> flattenTransform = new FlattenTransform<>(
-						Transform.scaleAndShiftHeightFieldAndValues(minField, downsamplingFactors),
-						Transform.scaleAndShiftHeightFieldAndValues(maxField, downsamplingFactors),
-						(minAvg + 0.5) * downsamplingFactors[2] - 0.5,
-						(maxAvg + 0.5) * downsamplingFactors[2] - 0.5);
-
-				final RandomAccessibleIntervalMipmapSource<UnsignedByteType> mipmapSource =
-						Show.createTransformedMipmapSource(
-								flattenTransform.inverse(),
-								rawMipmaps,
-								scales,
-								voxelDimensions,
-								"" + s);
-
-				final Source<?> volatileMipmapSource;
-				if (useVolatile)
-					volatileMipmapSource = mipmapSource.asVolatile(queue);
-				else
-					volatileMipmapSource = mipmapSource;
-
-				bdv = Show.mipmapSource(volatileMipmapSource, bdv, options.addTo(bdv));
-			}
-		}
-
-
-		sc.close();
-
-		return null;
-	}
-
-
-	//public Void callSpark() throws IOException {
-	@Override
-	public Void call() throws IOException {
-
-		//callSingle();
-		//SimpleMultiThreading.threadHaltUnClean();
-
-		final SparkConf conf = new SparkConf().setAppName(getClass().getCanonicalName());
-		final JavaSparkContext sc = new JavaSparkContext(conf);
-		sc.setLogLevel("ERROR");
-
-		callWithSparkContext(sc,
-							 getBlockSize());
-
-		sc.close();
-
-		return null;
-	}
-
-	// TODO: this should not be here, but is private in n5-utils
-	public static boolean isZarr(final String containerPath) {
-
-		return containerPath.toLowerCase().endsWith(".zarr") ||
-				(Files.isDirectory(Paths.get(containerPath)) &&
-						(Files.isRegularFile(Paths.get(containerPath, ".zarray")) ||
-								Files.isRegularFile(Paths.get(containerPath, ".zgroup"))));
-	}
-
-	public static RandomAccessibleInterval<UnsignedByteType> wrap( final RandomAccessibleInterval in )
-	{
-		final Object t = Views.iterable( in ).firstElement();
-
-		System.out.println( "datatype: " + t.getClass().getSimpleName() + ", first value=" + t );
-
-		if ( UnsignedByteType.class.isInstance( t ) )
-			return (RandomAccessibleInterval<UnsignedByteType>)in;
-		else if ( IntegerType.class.isInstance( t ) )
-			return Converters.convert( (RandomAccessibleInterval<IntegerType>)in, (i,o) -> o.setInteger( i.getInteger()), new UnsignedByteType() );
-		else
-			throw new RuntimeException( "Unsuported Type. Please implement Converter" );
-	}
-
-	public void callWithSparkContext(final JavaSparkContext sc)
-			throws IOException {
-		callWithSparkContext(sc, new long[] {1024, 1024});
-	}
-
-	public void callWithSparkContext(final JavaSparkContext sc,
-									 final long[] blockSize)
-			throws IOException {
-
-        final N5Reader n5 = N5Util.createN5Reader(n5Path);
-
-		/* initialize */
-		double minAvg;
-		double maxAvg;
-
-		final double[] downsamplingFactors = new double[3];
-
-		RandomAccessibleInterval<FloatType> minField;
-		RandomAccessibleInterval<FloatType> maxField;
-		{
-			System.out.println( "Processing scale: " + firstScaleIndex );
-
-            final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
-
-			final String dataset = inGroup + "/s" + firstScaleIndex;
-			final RandomAccessibleInterval<UnsignedByteType> cost = wrap( N5Utils.openVolatile(n5, dataset) );
-			final RandomAccessibleInterval<UnsignedByteType> permutedCost = multiSem ? cost : Views.permute(cost, 1, 2);
-			final RandomAccessibleInterval<UnsignedByteType> mask = costMask(permutedCost);
-			final RandomAccessibleInterval<FloatType> inpaintedCost = inpaintCost(
-					Converters.convert(
-								permutedCost,
-								(a, b) -> b.set(a.getRealFloat()),
-								new FloatType()),
-					mask);
-
-			final double[] downsamplingFactorsXZY = n5.getAttribute(dataset, "downsamplingFactors", double[].class);
-			if ( multiSem )
-			{
-				downsamplingFactors[0] = downsamplingFactorsXZY[0];
-				downsamplingFactors[1] = downsamplingFactorsXZY[1];
-				downsamplingFactors[2] = downsamplingFactorsXZY[2];
-			}
-			else
-			{
-				downsamplingFactors[0] = downsamplingFactorsXZY[0];
-				downsamplingFactors[1] = downsamplingFactorsXZY[2];
-				downsamplingFactors[2] = downsamplingFactorsXZY[1];
-			}
-			final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
-
-			System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
-
-			final RandomAccessibleInterval<FloatType>[] heightFields = initHeightFields(
-					inpaintedCost,
-					mask,
-					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
-					(int)Math.ceil(minDistance / downsamplingFactors[2]),
-					Math.min((int)inpaintedCost.dimension(2) - 1, (int)Math.ceil(maxDistance / downsamplingFactors[2])),
-					2);
-
-			minAvg = weightedAverage(Views.flatIterable(heightFields[0]), Views.flatIterable(mask));
-			maxAvg = weightedAverage(Views.flatIterable(heightFields[1]), Views.flatIterable(mask));
-
-			System.out.println( "minAvg: " + minAvg + ", maxAvg: " + maxAvg);
-
-			if (minAvg > maxAvg) {
-				final double a = minAvg;
-				minAvg = maxAvg;
-				maxAvg = a;
-				minField = heightFields[1];
-				maxField = heightFields[0];
-			} else {
-				minField = heightFields[0];
-				maxField = heightFields[1];
-			}
-
-			final String groupName = outGroup + "/s" + firstScaleIndex;
-			// final copies for the retry lambdas
-			final double[] groupFactors = downsamplingFactors;
-			final RandomAccessibleInterval<FloatType> minFieldOut = minField;
-			final RandomAccessibleInterval<FloatType> maxFieldOut = maxField;
-			final double minAvgOut = minAvg;
-			final double maxAvgOut = maxAvg;
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				n5Writer.createGroup(groupName);
-				n5Writer.setAttribute(groupName, "downsamplingFactors", groupFactors);
-			}, "create " + groupName);
-			final String minDataset = groupName + "/min";
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				N5Utils.save(minFieldOut, n5Writer, minDataset, new int[] {1024, 1024}, new GzipCompression());
-				n5Writer.setAttribute(minDataset, "avg", minAvgOut);
-			}, "save " + minDataset);
-			final String maxDataset = groupName + "/max";
-			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				N5Utils.save(maxFieldOut, n5Writer, maxDataset, new int[] {1024, 1024}, new GzipCompression());
-				n5Writer.setAttribute(maxDataset, "avg", maxAvgOut);
-			}, "save " + maxDataset);
-		}
-
-		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
-
-			System.out.println( "Processing scale: " + s );
-
-			final long[] blockPadding = new long[] {32, 32};
-
-			final double maxDeltaZ = (s == lastScaleIndex ) ? this.finalMaxDeltaZ : this.maxDeltaZ;
-
-			updateHeightFields(
-					sc,
-					n5Path, // TODO
-					n5FieldPath, // TODO
-					inGroup + "/s" + s,
-					outGroup + "/s" + (s + 1),
-					outGroup + "/s" + s,
-					blockSize,
-					blockPadding,
-					maxDeltaZ,
-					2,
-					multiSem );
+					normalAxis,
+					fit );
 		}
 	}
 
-	public static final void main(final String... args) throws IOException, InterruptedException, ExecutionException {
+	/**
+	 * Fit the whole cost volume without priors and write the height fields with their averages.
+	 *
+	 * @param dataset the cost
+	 * @param groupName group of the height fields
+	 * @param initMaxDeltaZ maximum slope of the surfaces in original pixels
+	 */
+	private static void fitFromScratch(
+			final String n5Path,
+			final String n5FieldPath,
+			final String dataset,
+			final String groupName,
+			final double initMaxDeltaZ,
+			final int normalAxis,
+			final SurfaceFit fit) throws IOException {
 
-		CommandLine.call(new SparkSurfaceFit(), args);
+		final N5Reader n5 = N5Util.createN5Reader(n5Path);
+		final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
+
+		final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(
+				wrap(N5Utils.openVolatile(n5, dataset), n5.getDatasetAttributes(dataset).getDataType()),
+				normalAxis);
+		final RandomAccessibleInterval<UnsignedByteType> mask = costMask(cost);
+
+		final double[] downsamplingFactors = normalLast(n5.getAttribute(dataset, "downsamplingFactors", double[].class), normalAxis);
+		final double dzScale = downsamplingFactors[0] / downsamplingFactors[2];
+
+		System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
+
+		final long start = System.currentTimeMillis();
+		final List<RandomAccessibleInterval<FloatType>> heightFields = fit.init(
+				cost,
+				mask,
+				(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
+				downsamplingFactors[2]);
+		System.out.println("fit from scratch: " + (System.currentTimeMillis() - start) + " ms");
+
+		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+			n5Writer.createGroup(groupName);
+			n5Writer.setAttribute(groupName, "downsamplingFactors", downsamplingFactors);
+		}, "create " + groupName);
+		for (int i = 0; i < heightFields.size(); ++i) {
+			final String heightFieldDataset = groupName + "/" + fit.surfaceNames().get(i);
+			final RandomAccessibleInterval<FloatType> heightField = heightFields.get(i);
+			final double avg = weightedAverage(Views.flatIterable(heightField), Views.flatIterable(mask));
+			System.out.println( heightFieldDataset + " avg: " + avg );
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+				N5Utils.save(heightField, n5Writer, heightFieldDataset, new int[] {1024, 1024}, new GzipCompression());
+				n5Writer.setAttribute(heightFieldDataset, "avg", avg);
+			}, "save " + heightFieldDataset);
+		}
+	}
+
+	public static void main(final String... args) throws IOException, InterruptedException, ExecutionException {
+
+		new CommandLine(new SparkSurfaceFit()).execute(args);
 	}
 }
 

@@ -28,8 +28,7 @@ CH_RUN_VERSION="v4"
 
 # values we ultimately used for wafer_53d in cost_v3:
 NORMALIZE_METHOD="LAYER_INTENSITY" # other options: LOCAL_CONTRAST
-SURFACE_INIT_MAX_DELTA="0.01"      # other options: 0.2
-SURFACE_MAX_DELTA_Z="0.02"         # other options: 0.2
+SURFACE_MAX_DELTA_Z="0.2"
 
 #-----------------------------------------------------------
 NORMALIZED_LAYER_SUFFIX="_norm-layer"
@@ -112,14 +111,10 @@ ARGV="\
 --costSteps=2,2,1 \
 --costSteps=2,2,1 \
 --surfaceN5Output=${HEIGHT_FIELDS_DATASET} \
---surfaceMinDistance=15 \
---surfaceMaxDistance=48 \
 --surfaceBlockSize=1024,1024 \
 --surfaceFirstScale=8 \
 --surfaceLastScale=1 \
---surfaceInitMaxDeltaZ=${SURFACE_INIT_MAX_DELTA} \
---surfaceMaxDeltaZ=${SURFACE_MAX_DELTA_Z} \
---finalMaxDeltaZ=0.2 \
+--maxDeltaZ=${SURFACE_MAX_DELTA_Z} \
 --median \
 --smoothCost"
 
