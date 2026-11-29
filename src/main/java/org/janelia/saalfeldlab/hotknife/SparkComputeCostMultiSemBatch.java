@@ -177,12 +177,12 @@ public class SparkComputeCostMultiSemBatch
                         "--costSteps", "2,2,1",
                         "--costSteps", "2,2,1",
                         "--costSteps", "2,2,1",
-                        "--bottomLayerCost", "250",
+                        "--bottomLayerCost", "215", // pushed the max surface to where the tissue meets the edge of the image
                         "--surfaceN5Output", hfDataset,
                         "--surfaceBlockSize", "1024,1024",
                         "--surfaceFirstScale", "8",
                         "--surfaceLastScale", "1",
-                        "--maxDeltaZ", "0.1",
+                        "--maxDeltaZ", "0.1", // prevented the jumps of two pixels
                         "--median",
                         "--smoothCost"
                 };

@@ -7,6 +7,7 @@ import java.util.List;
 
 import org.apache.spark.api.java.JavaSparkContext;
 import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
+import org.janelia.saalfeldlab.hotknife.util.N5RetryUtil;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.GzipCompression;
@@ -148,7 +149,7 @@ public class CostPyramid {
 			final String costN5Path,
 			final String costDataset,
 			final int[] steps,
-			final int[] factors) {
+			final int[] factors) throws IOException {
 
 		final List<long[]> grid = new ArrayList<>();
 
@@ -161,8 +162,10 @@ public class CostPyramid {
 			System.out.println("Computing cost on: " + n5Path + " " + rawDataset + " " + Util.printCoordinates(size));
 			System.out.println("Cost output: " + costN5Path + " " + costDataset + " " + Util.printCoordinates(costSize));
 
-			n5w.createDataset(costDataset, costSize, blockSize, DataType.UINT8, new GzipCompression());
-			n5w.setAttribute(costDataset, "downsamplingFactors", factors);
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+				n5w.createDataset(costDataset, costSize, blockSize, DataType.UINT8, new GzipCompression());
+				n5w.setAttribute(costDataset, "downsamplingFactors", factors);
+			}, "create " + costDataset);
 
 			final int[] lateral = lateralAxes(normalAxis);
 			for (long a = 0; a * blockSize[lateral[0]] < costSize[lateral[0]]; ++a)

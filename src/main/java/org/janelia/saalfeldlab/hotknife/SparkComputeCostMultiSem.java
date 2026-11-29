@@ -28,6 +28,7 @@ import org.janelia.saalfeldlab.hotknife.surface.GradientCost;
 import org.janelia.saalfeldlab.hotknife.surface.HeightField;
 import org.janelia.saalfeldlab.hotknife.surface.SingleSurfaceFit;
 import org.janelia.saalfeldlab.hotknife.util.N5Path;
+import org.janelia.saalfeldlab.hotknife.util.N5RetryUtil;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
 import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
@@ -249,8 +250,10 @@ public class SparkComputeCostMultiSem {
 		try (final N5Writer n5 = N5Util.createN5Writer(options.outputN5Path)) {
 			for (int s = options.surfaceLastScale; s <= options.surfaceFirstScale; ++s) {
 				final String group = options.surfaceN5Output + "/s" + s;
-				n5.createDataset(group + "/min", n5.getDatasetAttributes(group + "/max"));
-				n5.setAttribute(group + "/min", "avg", 0.0);
+				N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+					n5.createDataset(group + "/min", n5.getDatasetAttributes(group + "/max"));
+					n5.setAttribute(group + "/min", "avg", 0.0);
+				}, "create " + group + "/min");
 			}
 		}
 

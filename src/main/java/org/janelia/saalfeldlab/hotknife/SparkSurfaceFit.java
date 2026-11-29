@@ -32,6 +32,7 @@ import org.janelia.saalfeldlab.hotknife.surface.HeightField;
 import org.janelia.saalfeldlab.hotknife.surface.MultiSurfaceFit;
 import org.janelia.saalfeldlab.hotknife.surface.SurfaceFit;
 import org.janelia.saalfeldlab.hotknife.util.Grid;
+import org.janelia.saalfeldlab.hotknife.util.N5RetryUtil;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.DatasetAttributes;
@@ -358,7 +359,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final long[] blockPadding,
 			final double maxDeltaZ,
 			final int normalAxis,
-			final SurfaceFit fit ) {
+			final SurfaceFit fit ) throws IOException {
 
         final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
         final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
@@ -401,8 +402,10 @@ public class SparkSurfaceFit implements Callable<Void>{
 				(int)((dimensions[2] - 1) / chunkSize[normalAxis] + 1);
 		final DataType costDataType = costAttributes.getDataType();
 
-		n5Field.createGroup(heightFieldGroupOutput);
-		n5Field.setAttribute(heightFieldGroupOutput, "downsamplingFactors", downsamplingFactors);
+		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+			n5Field.createGroup(heightFieldGroupOutput);
+			n5Field.setAttribute(heightFieldGroupOutput, "downsamplingFactors", downsamplingFactors);
+		}, "create " + heightFieldGroupOutput);
 		final DatasetAttributes attributes =
 				new DatasetAttributes(
 						Arrays.copyOf(dimensions, 2),
@@ -410,8 +413,10 @@ public class SparkSurfaceFit implements Callable<Void>{
 						DataType.FLOAT32,
 						new GzipCompression());
 		final List<String> names = fit.surfaceNames();
-		for (final String name : names)
-			n5Field.createDataset(heightFieldGroupOutput + "/" + name, attributes);
+		for (final String name : names) {
+			final String dataset = heightFieldGroupOutput + "/" + name;
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> n5Field.createDataset(dataset, attributes), "create " + dataset);
+		}
 
 		final JavaRDD<long[][]> grid = sc.parallelize(
 				Grid.create(
@@ -458,8 +463,10 @@ public class SparkSurfaceFit implements Callable<Void>{
 			return c;
 		});
 
-		for (int i = 0; i < sumAvgs.length; ++i)
-			n5Field.setAttribute(heightFieldGroupOutput + "/" + names.get(i), "avg", sumAvgs[i][0] / sumAvgs[i][1]);
+		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+			for (int i = 0; i < sumAvgs.length; ++i)
+				n5Field.setAttribute(heightFieldGroupOutput + "/" + names.get(i), "avg", sumAvgs[i][0] / sumAvgs[i][1]);
+		}, "set avg for " + heightFieldGroupOutput);
 
 		n5Cost.close();
 		n5Field.close();
@@ -504,11 +511,11 @@ public class SparkSurfaceFit implements Callable<Void>{
 		}
 	}
 
-	public void callWithSparkContext(final JavaSparkContext sc) {
+	public void callWithSparkContext(final JavaSparkContext sc) throws IOException {
 		callWithSparkContext(sc, new long[] {1024, 1024});
 	}
 
-	public void callWithSparkContext(final JavaSparkContext sc, final long[] blockSize) {
+	public void callWithSparkContext(final JavaSparkContext sc, final long[] blockSize) throws IOException {
 
 		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
 		final int normalAxis = normalAxis(multiSem);
@@ -563,7 +570,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final String groupName,
 			final double initMaxDeltaZ,
 			final int normalAxis,
-			final SurfaceFit fit) {
+			final SurfaceFit fit) throws IOException {
 
 		final N5Reader n5 = N5Util.createN5Reader(n5Path);
 		final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
@@ -586,14 +593,19 @@ public class SparkSurfaceFit implements Callable<Void>{
 				downsamplingFactors[2]);
 		System.out.println("fit from scratch: " + (System.currentTimeMillis() - start) + " ms");
 
-		n5Writer.createGroup(groupName);
-		n5Writer.setAttribute(groupName, "downsamplingFactors", downsamplingFactors);
+		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+			n5Writer.createGroup(groupName);
+			n5Writer.setAttribute(groupName, "downsamplingFactors", downsamplingFactors);
+		}, "create " + groupName);
 		for (int i = 0; i < heightFields.size(); ++i) {
 			final String heightFieldDataset = groupName + "/" + fit.surfaceNames().get(i);
-			final double avg = weightedAverage(Views.flatIterable(heightFields.get(i)), Views.flatIterable(mask));
+			final RandomAccessibleInterval<FloatType> heightField = heightFields.get(i);
+			final double avg = weightedAverage(Views.flatIterable(heightField), Views.flatIterable(mask));
 			System.out.println( heightFieldDataset + " avg: " + avg );
-			N5Utils.save(heightFields.get(i), n5Writer, heightFieldDataset, new int[] {1024, 1024}, new GzipCompression());
-			n5Writer.setAttribute(heightFieldDataset, "avg", avg);
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+				N5Utils.save(heightField, n5Writer, heightFieldDataset, new int[] {1024, 1024}, new GzipCompression());
+				n5Writer.setAttribute(heightFieldDataset, "avg", avg);
+			}, "save " + heightFieldDataset);
 		}
 	}
 
