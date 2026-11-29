@@ -148,14 +148,8 @@ public class SparkComputeCostMultiSem {
 		@Option(name = "--surfaceLastScale", usage = "terminal scale index, e.g. 1")
 		private int surfaceLastScale = 1;
 
-		@Option(name = "--surfaceMaxDeltaZ", usage = "maximum slope of the surface in original pixels, e.g. 0.25")
-		private double surfaceMaxDeltaZ = 0.2;
-
-		@Option(name = "--surfaceInitMaxDeltaZ", usage = "maximum slope of the surface in original pixels in the first scale level (initialization), e.g. 0.3")
-		private double surfaceInitMaxDeltaZ = .2;
-
-		@Option(name = "--finalMaxDeltaZ", usage = "maximum slope of the surface in original pixels in the last scale level (s1 usually), e.g. 0.25")
-		private double finalMaxDeltaZ = 0.25;
+		@Option(name = "--maxDeltaZ", usage = "maximum slope of the surface in original pixels, at all scale levels (default: 0.2)")
+		private double maxDeltaZ = 0.2;
 
 		@Option(name = "--surfaceBlockSize", usage = "surface block size in pixels, e.g. 128,128")
 		private String surfaceBlockSizeString = "128,128";
@@ -243,9 +237,9 @@ public class SparkComputeCostMultiSem {
 				options.surfaceN5Output,
 				options.surfaceFirstScale,
 				options.surfaceLastScale,
-				options.surfaceMaxDeltaZ,
-				options.surfaceInitMaxDeltaZ,
-				options.finalMaxDeltaZ,
+				options.maxDeltaZ,
+				options.maxDeltaZ,
+				options.maxDeltaZ,
 				2,
 				surfaceFit());
 		sparkSurfaceFit.callWithSparkContext(sparkContext, options.getSurfaceBlockSize());
@@ -405,7 +399,7 @@ public class SparkComputeCostMultiSem {
 		final RandomAccessibleInterval<FloatType> prior = fit.init(
 				coarse,
 				coarseMask,
-				(int)Math.max(1, Math.round(DEBUG_FIT_STEPS * dzScale * options.surfaceInitMaxDeltaZ)),
+				(int)Math.max(1, Math.round(DEBUG_FIT_STEPS * dzScale * options.maxDeltaZ)),
 				factors[2]).get(0);
 		final double avg = AbstractSurfaceFit.weightedAverage(Views.flatIterable(prior), Views.flatIterable(coarseMask));
 
@@ -414,7 +408,7 @@ public class SparkComputeCostMultiSem {
 				AbstractSurfaceFit.costMask(cost),
 				Collections.singletonList(new HeightField(prior, avg)),
 				new double[] {DEBUG_FIT_STEPS, DEBUG_FIT_STEPS, 1},
-				(int)Math.max(1, Math.round(dzScale * options.finalMaxDeltaZ))).get(0);
+				(int)Math.max(1, Math.round(dzScale * options.maxDeltaZ))).get(0);
 	}
 
 	public static void main(final String... args) throws IOException {

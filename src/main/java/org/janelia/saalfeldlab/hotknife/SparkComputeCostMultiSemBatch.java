@@ -168,9 +168,7 @@ public class SparkComputeCostMultiSemBatch
                         "--surfaceBlockSize", "1024,1024",
                         "--surfaceFirstScale", "8",
                         "--surfaceLastScale", "1",
-                        "--surfaceInitMaxDeltaZ", "0.1",
-                        "--surfaceMaxDeltaZ", "0.1",
-                        "--finalMaxDeltaZ", "0.2",
+                        "--maxDeltaZ", "0.1",
                         "--median",
                         "--smoothCost"
                 };
