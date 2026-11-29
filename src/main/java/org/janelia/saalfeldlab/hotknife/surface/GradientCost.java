@@ -14,8 +14,7 @@ import net.imglib2.type.numeric.integer.UnsignedByteType;
  * The derivative from one layer to the next belongs to the position between them, so the cost of a layer is the
  * mean of the derivatives on both of its sides.
  * The last layer has no derivative but a constant cost, which is where the surface ends up if there is no edge.
- * Columns with a masked voxel have the same cost everywhere, which is how the surface fit recognizes columns
- * without data.
+ * Columns with a masked voxel have no edge, so the surface is on their last layer.
  */
 public class GradientCost implements CostFunction {
 
@@ -49,7 +48,8 @@ public class GradientCost implements CostFunction {
 
 	/**
 	 * The cost before it is amplified, smoothed and clamped: 255 - max(0, derivative), with the constant last
-	 * layer. Columns with a masked voxel anywhere along the surface normal are 255 everywhere. For inspection.
+	 * layer. Columns with a masked voxel anywhere along the surface normal are 255 above the last layer. For
+	 * inspection.
 	 */
 	public RandomAccessibleInterval<UnsignedByteType> derivative(
 			final RandomAccessibleInterval<UnsignedByteType> raw,
@@ -95,12 +95,8 @@ public class GradientCost implements CostFunction {
 				final long rawX = (long)x * steps[0] + raw.min(0);
 				final long rawY = (long)y * steps[1] + raw.min(1);
 
-				// if at any pixel in z there is no data, the whole column has no data
-				if (maskData != null && hasMasked(maskData, rawX, rawY, raw.min(2), depth)) {
-					for (int z = 0; z < nz; ++z)
-						cost[offset + nx * ny * z] = (byte)255;
-					continue;
-				}
+				// if at any pixel in z there is no data, the whole column has no data, which is the same as no edge
+				final boolean masked = maskData != null && hasMasked(maskData, rawX, rawY, raw.min(2), depth);
 
 				// bright material, as the 3-tap median along the column if requested
 				in.setPosition(rawX, 0);
@@ -119,7 +115,7 @@ public class GradientCost implements CostFunction {
 					final int rawZ = z * steps[2];
 					final double derivative = rawZ == depth - 1
 							? bottomLayerCost & 0xff
-							: 255 - (drop(filtered, rawZ - 1) + drop(filtered, rawZ)) / 2.0;
+							: masked ? 255 : 255 - (drop(filtered, rawZ - 1) + drop(filtered, rawZ)) / 2.0;
 					if (derivativeOnly)
 						cost[offset + nx * ny * z] = (byte)Math.round(derivative);
 					else
