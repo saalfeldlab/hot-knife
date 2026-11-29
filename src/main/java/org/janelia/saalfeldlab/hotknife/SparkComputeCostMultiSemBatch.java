@@ -2,14 +2,17 @@ package org.janelia.saalfeldlab.hotknife;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.PrintWriter;
 import java.io.Serializable;
+import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 import org.apache.spark.SparkConf;
@@ -28,8 +31,8 @@ import static org.janelia.saalfeldlab.hotknife.util.Util.logMessage;
  * parameters for every slab. The datasets of a slab follow from its raw name, see {@link RawStack}.
  * <p>
  * {@code --parallelStacks} slabs are processed at the same time, each in its own thread on the driver that submits
- * one job after the other. The messages of the driver start with the raw name of the slab. If one slab fails, the
- * jobs of the others are canceled.
+ * one job after the other. The messages of the driver start with the raw name of the slab. A slab that fails is
+ * logged and skipped. The batch then fails after all other slabs are done.
  */
 public class SparkComputeCostMultiSemBatch
 {
@@ -91,35 +94,46 @@ public class SparkComputeCostMultiSemBatch
         final ExecutorService threads = Executors.newFixedThreadPool(batchOptions.parallelStacks);
         try (final JavaSparkContext sparkContext = new JavaSparkContext(conf)) {
 
-            final ExecutorCompletionService<Void> stacks = new ExecutorCompletionService<>(threads);
+            final List<String> failedStacks = Collections.synchronizedList(new ArrayList<>());
+            final List<Callable<Void>> stacks = new ArrayList<>();
             for (int i = 0; i < rawStacks.size(); i++) {
 
                 final RawStack rawStack = rawStacks.get(i);
                 final String[] rawStackArgs = listOfArgsForEachRawStack.get(i);
 
-                stacks.submit(() -> {
+                stacks.add(() -> {
                     logPrefix.set("[" + rawStack.getRawStack() + "] ");
                     logMessage(SparkComputeCostMultiSemBatch.class.getName(),
                                "process " + rawStack.getRawStack() + " with args " + Arrays.toString(rawStackArgs));
 
-                    final SparkComputeCostMultiSem.Options stackOptions = new SparkComputeCostMultiSem.Options(rawStackArgs);
-                    if (! stackOptions.parsedSuccessfully) {
-                        throw new IllegalArgumentException("failed to parse args for " + rawStack.getRawStack());
+                    // a stack that fails is skipped, the others go on
+                    try {
+                        final SparkComputeCostMultiSem.Options stackOptions = new SparkComputeCostMultiSem.Options(rawStackArgs);
+                        if (! stackOptions.parsedSuccessfully) {
+                            throw new IllegalArgumentException("failed to parse args for " + rawStack.getRawStack());
+                        }
+                        SparkComputeCostMultiSem.computeCostAndSurfaceFit(stackOptions, sparkContext);
+                    } catch (final Exception e) {
+                        failedStacks.add(rawStack.getRawStack());
+                        final StringWriter stackTrace = new StringWriter();
+                        e.printStackTrace(new PrintWriter(stackTrace));
+                        logMessage(SparkComputeCostMultiSemBatch.class.getName(),
+                                   "FAILED, skipping " + rawStack.getRawStack() + ": " + stackTrace);
                     }
-                    SparkComputeCostMultiSem.computeCostAndSurfaceFit(stackOptions, sparkContext);
                     return null;
                 });
             }
 
-            // fail fast: the first stack that fails stops the others
-            try {
-                for (int i = 0; i < rawStacks.size(); i++) {
-                    stacks.take().get();
-                }
-            } catch (final ExecutionException e) {
-                threads.shutdownNow();
-                sparkContext.cancelAllJobs();
-                throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+            for (final Future<Void> stack : threads.invokeAll(stacks)) {
+                stack.get();
+            }
+
+            logPrefix.remove();
+            if (! failedStacks.isEmpty()) {
+                // the output of a failed stack is incomplete
+                final String message = failedStacks.size() + " of " + rawStacks.size() + " stacks FAILED: " + failedStacks;
+                logMessage(SparkComputeCostMultiSemBatch.class.getName(), message);
+                throw new IllegalStateException(message);
             }
         } finally {
             threads.shutdown();
