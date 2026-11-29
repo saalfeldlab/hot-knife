@@ -148,7 +148,7 @@ public class MultiSurfaceFit extends AbstractSurfaceFit {
 		final MinCostZSurface<T> ZSurface_detector = new MinCostZSurface<>();
 
 		for (int i = 0; i < numSurfaces; ++i)
-			ZSurface_detector.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
+			ZSurface_detector.Create_Surface_Graph(graphCutInput(cost), maxDz);
 
 		for (int i = 0; i < numSurfaces; ++i) {
 			for (int j = i + 1; j < numSurfaces; ++j) {

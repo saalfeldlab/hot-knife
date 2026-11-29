@@ -16,6 +16,7 @@ import net.imglib2.IterableInterval;
 import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealRandomAccess;
+import net.imglib2.converter.Converters;
 import net.imglib2.img.Img;
 import net.imglib2.img.array.ArrayCursor;
 import net.imglib2.img.array.ArrayImg;
@@ -246,6 +247,18 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 	}
 
 	/**
+	 * {@link MinCostZSurface} sets the first voxel of its input to zero, which makes the top of the first column
+	 * the cheapest position of the surface.
+	 *
+	 * @return a view of cost that cannot be written to, with its minimum at zero
+	 */
+	static <T extends RealType<T>> RandomAccessibleInterval<T> graphCutInput(final RandomAccessibleInterval<T> cost) {
+
+		final RandomAccessibleInterval<T> zeroMin = Views.zeroMin(cost);
+		return Converters.convert(zeroMin, (a, b) -> b.set(a), net.imglib2.util.Util.getTypeFromInterval(cost).createVariable());
+	}
+
+	/**
 	 * Extract a single surface.
 	 * <p>
 	 * Stolen from https://github.com/JaneliaSciComp/SurfaceFit/blob/master/src/main/java/net/preibisch/surface/Test.java
@@ -262,7 +275,7 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 		}
 
 		final MinCostZSurface<T> zSurface = new MinCostZSurface<>();
-		boolean succeeded = zSurface.Create_Surface_Graph(Views.zeroMin(cost), maxDz);
+		boolean succeeded = zSurface.Create_Surface_Graph(graphCutInput(cost), maxDz);
 		succeeded &= zSurface.Process();
 
 		if (!succeeded) {
