@@ -99,8 +99,7 @@ ARGV="\
 --surfaceN5Output=${HEIGHT_FIELDS_DATASET} \
 --surfaceFirstScale=8
 --surfaceLastScale=1 \
---surfaceMaxDeltaZ=0.2 \
---surfaceInitMaxDeltaZ=0.2"
+--maxDeltaZ=0.2"
 
 # 6,6,1 params:
 
@@ -129,11 +128,9 @@ ARGV="\
 #--costSteps=2,2,1 \
 #--downsampleCostX \
 
-# TODO: find/select this instead of hard-coding ...
-MAX_DELTA_Z="0.02"
 #ARGV="${ARGV} --maskN5Group=/render/wafer_52_cut_00030_to_00039/slab_045_all_align_t2_ic___mask_20230224_162043/s0"
 ARGV="${ARGV} --maskN5Group=/render/wafer_52_cut_00030_to_00039/slab_001_all_align_t2_ic___mask_20230321_112209/s0"
-ARGV="${ARGV} --surfaceFirstScale=8 --surfaceLastScale=1 --surfaceMaxDeltaZ=${MAX_DELTA_Z} --surfaceInitMaxDeltaZ=0.01 --finalMaxDeltaZ 0.2"
+ARGV="${ARGV} --surfaceFirstScale=8 --surfaceLastScale=1"
 
 if [ "$FILTER_Y_OR_N" == "y" ]; then
   ARGV="${ARGV} --normalizeImage"
