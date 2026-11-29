@@ -54,10 +54,10 @@ import net.imglib2.view.Views;
  * Computes the cost pyramid for the surface of a multi-SEM slab with a {@link GradientCost} and, if
  * {@code --surfaceN5Output} is given, fits the surface to it with {@link SparkSurfaceFit}.
  * <p>
- * The surface normal is z. A scale level is computed from the raw data with the same downsampling factors if
- * {@code --inputN5Group} (and {@code --maskN5Group}) have such a scale level. Otherwise, the first
- * {@code --costSteps} subsamples the raw data, and each further one downsamples the previous scale level, see
- * {@link CostPyramid}. The levels are written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
+ * The surface normal is z. The first scale level is computed from the raw data with the downsampling factors of
+ * the first {@code --costSteps} if {@code --inputN5Group} (and {@code --maskN5Group}) have such a scale level,
+ * otherwise from the raw data that this step subsamples. Each further step downsamples the previous scale level,
+ * see {@link CostPyramid}. The levels are written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
  * <p>
  * Only the surface "max" is fitted. Because everything that flattens does so between two surfaces, an empty
  * dataset "min" is written next to it, which reads as the first layer of the volume.

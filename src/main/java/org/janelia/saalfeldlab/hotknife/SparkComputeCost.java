@@ -32,10 +32,10 @@ import org.kohsuke.args4j.Option;
  * Computes the cost pyramid for the two surfaces of a FIB-SEM slab with a {@link ResinCost} and, if
  * {@code --surfaceN5Output} is given, fits both surfaces to it with {@link SparkSurfaceFit}.
  * <p>
- * The surface normal is y. A scale level is computed from the raw data with the same downsampling factors if
- * {@code --inputN5Group} has such a scale level. Otherwise, the first {@code --costSteps} subsamples the raw
- * data, and each further one downsamples the previous scale level, see {@link CostPyramid}. The levels are
- * written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
+ * The surface normal is y. The first scale level is computed from the raw data with the downsampling factors of
+ * the first {@code --costSteps} if {@code --inputN5Group} has such a scale level, otherwise from the raw data that
+ * this step subsamples. Each further step downsamples the previous scale level, see {@link CostPyramid}. The
+ * levels are written to {@code [costN5Group]/s[firstStepScaleNumber]} and up.
  *
  * @author Stephan Saalfeld &lt;saalfelds@janelia.hhmi.org&gt;
  */
