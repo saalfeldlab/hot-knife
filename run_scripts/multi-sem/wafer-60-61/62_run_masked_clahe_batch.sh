@@ -2,19 +2,20 @@
 
 set -e
 
-if (( $# < 5 )); then
+if (( $# < 4 )); then
   echo "
-Usage:    $0 <max-executors> <wafer> <region> <top | bottom | both> <serial-num> [serial-num] ...
+Usage:    $0 <max-executors> <wafer> <region> <serial-num> [serial-num] ...
 
           max-executors must be at least 2
 
 Examples:
-  $0  20  w61  r00  both  79
-  $0  20  w61  r00  top   81 82
+  $0  40  w61  r00  80
+  $0  40  w61  r00  81 82
 
 Notes:
-  - with 20 max-executors, w61  r00  both  79  took 9 hours 18 minutes to complete
-      (top or bottom in isolation should take half of that time)
+  - with 40 max-executors, w61 r00 80    took 2 hours 47 minutes to complete
+  - with 80 max-executors, w61 r00 81 82 took 4 hours  1 minutes to complete
+    (additional executors only partially helped with run time, and total DCU time was greater)
 "
   exit 1
 fi
@@ -30,27 +31,16 @@ fi
 
 WAFER="${2}"
 REGION="${3}"
-
-FACE_EDGE="${4^^}" # convert to upper case
-if [[ "${FACE_EDGE}" != "TOP" && "${FACE_EDGE}" != "BOTTOM" && "${FACE_EDGE}" != "BOTH" ]]; then
-  echo "ERROR: face-edge must be top, bottom, or both"
-  exit 1
-fi
-
-shift 4 # all remaining args should be serial numbers
+shift 3 # all remaining args should be serial numbers
 
 N5_PATH="gs://janelia-spark-test/hess_wafers_60_61_export"
 
-# With --padding=3, --faceEdge=BOTH, --faceSize=32:
-#   top:    min=0,0,3  and size=0,0,32
-#   bottom: min=0,0,-4 and size=0,0,-32
-
+# using blockFactorXY 4 instead of default 8 to avoid OOM with larger 1024,1024,maxZ blocks
 ARGV="\
---n5Path=${N5_PATH} \
---padding=3 \
---faceEdge=${FACE_EDGE} \
---faceSize=32 \
---blockSize=1024,1024"
+--n5PathInput=${N5_PATH} \
+--blockFactorXY 4 \
+--blockFactorZ 1 \
+--downsample"
 
 RUN_TIMESTAMP=$(date +"%Y%m%d-%H%M%S")
 unset BATCH_NAME
@@ -60,7 +50,7 @@ for SERIAL_NUM in "$@"; do
   ARGV="${ARGV} --raw ${RAW_STACK}"
   if [[ -z "${BATCH_NAME}" ]]; then
     NUMBER_OF_STACK_MINUS_ONE=$(( $# - 1 ))
-    BATCH_NAME=$(echo "flat-face-${FACE_EDGE,,}-${RUN_TIMESTAMP}-${RAW_STACK}-with-${NUMBER_OF_STACK_MINUS_ONE}" | sed "s/_/-/g")
+    BATCH_NAME=$(echo "clahe-${RUN_TIMESTAMP}-${RAW_STACK}-with-${NUMBER_OF_STACK_MINUS_ONE}" | sed "s/_/-/g")
   fi
 done
 
@@ -83,18 +73,22 @@ SPARK_PROPS="spark.dataproc.driver.compute.tier=${COMPUTE_TIER},spark.dataproc.e
 SPARK_PROPS="${SPARK_PROPS},spark.default.parallelism=240,spark.executor.instances=${MAX_EXECUTORS}"
 SPARK_PROPS="${SPARK_PROPS},spark.executor.cores=${SPARK_EXEC_CORES},spark.executor.memory=${SPARK_EXEC_MEMORY_MB}mb"
 SPARK_PROPS="${SPARK_PROPS},${DYNAMIC_ALLOCATION}"
+
+# set executor disk size to avoid Insufficient DISKS_TOTAL_GB quota errors from Google
+SPARK_PROPS="${SPARK_PROPS},spark.dataproc.executor.disk.size=250g"
 #SPARK_PROPS="${SPARK_PROPS},spark.log.level.org.janelia.alignment.match=WARN"
 
 # see https://cloud.google.com/dataproc-serverless/docs/concepts/versions/spark-runtime-1.1
 # see https://cloud.google.com/dataproc-serverless/docs/concepts/versions/dataproc-serverless-versions
 SPARK_VERSION="1.1"
 
-CLASS="org.janelia.saalfeldlab.hotknife.SparkGenerateFaceScaleSpaceMultiSEMBatch"
+CLASS="org.janelia.saalfeldlab.hotknife.SparkMaskedCLAHEMultiSEMBatch"
 GS_JAR_URL="gs://janelia-spark-test/library/hot-knife-0.0.7-SNAPSHOT.jar"
 
 echo "
 Running gcloud dataproc batches submit spark with:
   --region=us-east4
+  --ttl=24h
   --jars=${GS_JAR_URL}
   --class=${CLASS}
   --batch=${BATCH_NAME}
@@ -110,6 +104,7 @@ Running gcloud dataproc batches submit spark with:
 # shellcheck disable=SC2086
 gcloud dataproc batches submit spark \
   --region=us-east4 \
+  --ttl=24h \
   --jars=${GS_JAR_URL} \
   --class=${CLASS} \
   --batch="${BATCH_NAME}" \
@@ -118,4 +113,3 @@ gcloud dataproc batches submit spark \
   --async \
   -- \
   ${ARGV}
-

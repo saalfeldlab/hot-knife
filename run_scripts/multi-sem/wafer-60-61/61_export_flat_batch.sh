@@ -13,9 +13,7 @@ Examples:
   $0  40  w61  r00  81 82
 
 Notes:
-  - with 20 max-executors, w61 r00 83    took 15 hours  5 minutes to complete
-  - with 40 max-executors, w61 r00 79    took 10 hours 50 minutes to complete
-  - with 50 max-executors, w61 r00 79    took  9 hours 44 minutes to complete (80 max-executors took similar time)
+  - with 40 max-executors, w61 r00 79    took 1 hour 38 minutes to complete
 "
   exit 1
 fi
@@ -48,8 +46,7 @@ N5_PATH="gs://janelia-spark-test/hess_wafers_60_61_export"
 ARGV="\
 --n5RootPath=${N5_PATH} \
 --padding=3 \
---blockSize=1024,1024,100 \
---downsample"
+--blockSize=1024,1024,100"
 
 RUN_TIMESTAMP=$(date +"%Y%m%d-%H%M%S")
 unset BATCH_NAME
@@ -82,6 +79,9 @@ SPARK_PROPS="spark.dataproc.driver.compute.tier=${COMPUTE_TIER},spark.dataproc.e
 SPARK_PROPS="${SPARK_PROPS},spark.default.parallelism=240,spark.executor.instances=${MAX_EXECUTORS}"
 SPARK_PROPS="${SPARK_PROPS},spark.executor.cores=${SPARK_EXEC_CORES},spark.executor.memory=${SPARK_EXEC_MEMORY_MB}mb"
 SPARK_PROPS="${SPARK_PROPS},${DYNAMIC_ALLOCATION}"
+
+# set executor disk size to avoid Insufficient DISKS_TOTAL_GB quota errors from Google
+SPARK_PROPS="${SPARK_PROPS},spark.dataproc.executor.disk.size=250g"
 #SPARK_PROPS="${SPARK_PROPS},spark.log.level.org.janelia.alignment.match=WARN"
 
 # see https://cloud.google.com/dataproc-serverless/docs/concepts/versions/spark-runtime-1.1
@@ -94,6 +94,7 @@ GS_JAR_URL="gs://janelia-spark-test/library/hot-knife-0.0.7-SNAPSHOT.jar"
 echo "
 Running gcloud dataproc batches submit spark with:
   --region=us-east4
+  --ttl=24h
   --jars=${GS_JAR_URL}
   --class=${CLASS}
   --batch=${BATCH_NAME}
@@ -109,6 +110,7 @@ Running gcloud dataproc batches submit spark with:
 # shellcheck disable=SC2086
 gcloud dataproc batches submit spark \
   --region=us-east4 \
+  --ttl=24h \
   --jars=${GS_JAR_URL} \
   --class=${CLASS} \
   --batch="${BATCH_NAME}" \

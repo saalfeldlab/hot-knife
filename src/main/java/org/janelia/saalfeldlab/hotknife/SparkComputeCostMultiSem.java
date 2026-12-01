@@ -32,6 +32,7 @@ import org.janelia.saalfeldlab.hotknife.cost.DagmarCost;
 import org.janelia.saalfeldlab.hotknife.cost.PreFilter;
 import org.janelia.saalfeldlab.hotknife.util.N5Path;
 import org.janelia.saalfeldlab.hotknife.util.N5PathSupplier;
+import org.janelia.saalfeldlab.hotknife.util.N5RetryUtil;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
 import org.janelia.saalfeldlab.n5.DataType;
 import org.janelia.saalfeldlab.n5.GzipCompression;
@@ -155,6 +156,13 @@ public class SparkComputeCostMultiSem {
 
 		private long[] getSurfaceBlockSize() {
 			return parseCSLongArray(surfaceBlockSizeString);
+		}
+
+		@Option(name = "--surfaceOutputBlockSize", usage = "block size in pixels for the last scale's height fields, e.g. 4096,4096.  The surface fit still runs on --surfaceBlockSize blocks and the last scale is copied into these blocks afterwards.  Omit to keep --surfaceBlockSize.")
+		private String surfaceOutputBlockSizeString = null;
+
+		private long[] getSurfaceOutputBlockSize() {
+			return surfaceOutputBlockSizeString == null ? null : parseCSLongArray(surfaceOutputBlockSizeString);
 		}
 
 		@Option(name = "--localSparkBindAddress", usage = "specify Spark bind address as localhost")
@@ -284,13 +292,15 @@ public class SparkComputeCostMultiSem {
 
 		// Skip dataset creation in debug mode
 		if (!options.debugMode) {
-			n5w.createDataset(
-					costDataset,
-					costSize,
-					costBlockSize,
-					DataType.UINT8,
-					new GzipCompression());
-			n5w.setAttribute(costDataset, "downsamplingFactors", costSteps);
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+				n5w.createDataset(
+						costDataset,
+						costSize,
+						costBlockSize,
+						DataType.UINT8,
+						new GzipCompression());
+				n5w.setAttribute(costDataset, "downsamplingFactors", costSteps);
+			}, "create " + costDataset);
 		}
 		final ArrayList<Long[]> gridCoords = new ArrayList<>();
 
@@ -422,7 +432,8 @@ public class SparkComputeCostMultiSem {
                                                               true, // no need to permute with multi-sem
                                                               false);
         sparkSurfaceFit.callWithSparkContext(sparkContext,
-                                             options.getSurfaceBlockSize());
+                                             options.getSurfaceBlockSize(),
+                                             options.getSurfaceOutputBlockSize());
 
         logMessage("computeSurfaceFit: exit");
     }

@@ -343,10 +343,19 @@ public class PaintHeightField implements Callable<Void>{
 		final RandomAccessibleInterval<FloatType> gradient = Lazy.process( new FinalInterval( heightField ), blockSize, new FloatType(), AccessFlags.setOf(), gradientOp);
 		final Cache< ?, ? > gradientCache = ((CachedCellImg< ?, ? >)gradient).getCache();
 
-		System.out.println("Copying gradients ... ");
-		final ArrayImg<FloatType, ?> gradientCopy = new ArrayImgFactory<>(new FloatType()).create(gradient);
-		Util.copy(gradient, gradientCopy, service, true);
-		service.shutdown();
+		final RandomAccessibleInterval<FloatType> gradientCopy;
+		if ( useArrayImg )
+		{
+			System.out.println("Copying gradients ... ");
+			gradientCopy = new ArrayImgFactory<>(new FloatType()).create(gradient);
+			Util.copy(gradient, gradientCopy, service, true);
+			service.shutdown();
+		}
+		else
+		{
+			// TODO: copy to cellimg
+			gradientCopy = gradient;
+		}
 
 		/*
 		new ImageJ();

@@ -95,10 +95,10 @@ public class SparkComputeCostMultiSemBatch
 
             for (final RawStack rawStack : rawStackList) {
 
-                final String normLayerDatasetS0 = rawStack.getNormLayerDataset() + "/s0";
-                Util.checkDatasetExistence(n5Input, normLayerDatasetS0, true);
+                final String pixelDatasetS0 = rawStack.getIC3DPixelDatasetS0();
+                Util.checkDatasetExistence(n5Input, pixelDatasetS0, true);
 
-                final String maskDatasetS0 = rawStack.getIC2DDataset() + "___mask/s0";
+                final String maskDatasetS0 = rawStack.getIC3DMaskDatasetS0();
                 Util.checkDatasetExistence(n5Input, maskDatasetS0, true);
 
                 // skip check that cost dataset does not exist because this might be a re-run for heightfields
@@ -108,7 +108,7 @@ public class SparkComputeCostMultiSemBatch
 
                 final String[] args = {
                         "--inputN5Path", n5PathInput,
-                        "--inputN5Group", normLayerDatasetS0,
+                        "--inputN5Group", pixelDatasetS0,
                         "--outputN5Path", n5PathInput,
                         "--costN5Group", rawStack.getCostDataset(),
                         "--maskN5Group", maskDatasetS0,
@@ -123,15 +123,16 @@ public class SparkComputeCostMultiSemBatch
                         "--costSteps", "2,2,1",
                         "--costSteps", "2,2,1",
                         "--topLayerCost", "105",
-                        "--bottomLayerCost", "250",
+                        "--bottomLayerCost", "215", // pushed the max surface to where the tissue meets the edge of the image
                         "--surfaceN5Output", rawStack.getHeightfieldsDataset(),
                         "--surfaceMinDistance", "15",
                         "--surfaceMaxDistance", "0",
                         "--surfaceBlockSize", "1024,1024",
+                        "--surfaceOutputBlockSize", "4096,4096", // fit runs on 1024,1024 blocks, s1 is then copied into 4096,4096 blocks
                         "--surfaceFirstScale", "8",
                         "--surfaceLastScale", "1",
                         "--surfaceInitMaxDeltaZ", "0.1",
-                        "--surfaceMaxDeltaZ", "0.1",
+                        "--surfaceMaxDeltaZ", "0.1", // prevented the jumps of two pixels
                         "--finalMaxDeltaZ", "0.2",
                         "--median",
                         "--smoothCost"
