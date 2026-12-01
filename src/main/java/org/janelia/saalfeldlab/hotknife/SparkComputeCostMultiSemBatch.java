@@ -128,6 +128,7 @@ public class SparkComputeCostMultiSemBatch
                         "--surfaceMinDistance", "15",
                         "--surfaceMaxDistance", "0",
                         "--surfaceBlockSize", "1024,1024",
+                        "--surfaceOutputBlockSize", "4096,4096", // fit runs on 1024,1024 blocks, s1 is then copied into 4096,4096 blocks
                         "--surfaceFirstScale", "8",
                         "--surfaceLastScale", "1",
                         "--surfaceInitMaxDeltaZ", "0.1",
