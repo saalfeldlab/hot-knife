@@ -38,10 +38,14 @@ import org.janelia.saalfeldlab.n5.DatasetAttributes;
 import org.janelia.saalfeldlab.n5.N5Reader;
 
 import net.imglib2.Cursor;
+import net.imglib2.FinalInterval;
+import net.imglib2.Interval;
 import net.imglib2.IterableInterval;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.img.array.ArrayImgs;
+import net.imglib2.iterator.IntervalIterator;
+import net.imglib2.loops.LoopBuilder;
 import net.imglib2.type.Type;
 import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Pair;
@@ -97,52 +101,126 @@ public class Util {
 
 		for ( final Pair<Long,Long> portion : portions )
 		{
-			tasks.add( new Callable< Void >()
+			tasks.add( () -> runWithRetries( "Util.copy portion start=" + portion.getA(), () ->
 			{
-				@Override
-				public Void call() throws Exception
-				{
-					Exception lastFailure = null;
-					for ( int attempt = 0; attempt < COPY_MAX_ATTEMPTS; ++attempt )
-					{
-						try
-						{
-							final Cursor< ? extends T > cursorSource = sourceIterable.cursor();
-							final Cursor< T > cursorTarget = targetIterable.cursor();
+				final Cursor< ? extends T > cursorSource = sourceIterable.cursor();
+				final Cursor< T > cursorTarget = targetIterable.cursor();
 
-							cursorSource.jumpFwd( portion.getA() );
-							cursorTarget.jumpFwd( portion.getA() );
+				cursorSource.jumpFwd( portion.getA() );
+				cursorTarget.jumpFwd( portion.getA() );
 
-							for ( long l = 0; l < portion.getB(); ++l )
-								cursorTarget.next().set( cursorSource.next() );
-
-							return null;
-						}
-						catch ( final Exception e )
-						{
-							lastFailure = e;
-							if ( attempt < COPY_MAX_ATTEMPTS - 1 )
-							{
-								final long delayMs = backoffMs( attempt );
-								System.err.println( "Util.copy portion start=" + portion.getA()
-										+ " attempt " + ( attempt + 1 ) + "/" + COPY_MAX_ATTEMPTS
-										+ " failed: " + e + " — retrying in " + delayMs + " ms" );
-								try
-								{
-									Thread.sleep( delayMs );
-								}
-								catch ( final InterruptedException ie )
-								{
-									Thread.currentThread().interrupt();
-									throw ie;
-								}
-							}
-						}
-					}
-					throw lastFailure;
-				}
-			});
+				for ( long l = 0; l < portion.getB(); ++l )
+					cursorTarget.next().set( cursorSource.next() );
+			} ) );
 		}
+
+		runAll( tasks, service );
+	}
+
+	/**
+	 * Copy source into target using one task per block.
+	 *
+	 * The block grid is anchored at the origin (like the block grid of an N5
+	 * dataset), so if source is an N5 dataset and blockSize its block size,
+	 * every block is fetched exactly once and by a single task. The number of
+	 * blocks that are held in memory at the same time is the number of
+	 * threads of the service, so use a bounded pool for large blocks.
+	 *
+	 * @param blockSize size of the blocks, typically the block size of the source dataset
+	 */
+	public static final <T extends Type<T>> void copy(
+			final RandomAccessible<? extends T> source,
+			final RandomAccessibleInterval<T> target,
+			final int[] blockSize,
+			final ExecutorService service ) {
+
+		final int n = target.numDimensions();
+		final long[] gridMin = new long[ n ];
+		final long[] gridMax = new long[ n ];
+
+		for ( int d = 0; d < n; ++d )
+		{
+			gridMin[ d ] = Math.floorDiv( target.min( d ), (long)blockSize[ d ] );
+			gridMax[ d ] = Math.floorDiv( target.max( d ), (long)blockSize[ d ] );
+		}
+
+		final ArrayList< Callable< Void > > tasks = new ArrayList<>();
+		final IntervalIterator gridPosition = new IntervalIterator( gridMin, gridMax );
+
+		while ( gridPosition.hasNext() )
+		{
+			gridPosition.fwd();
+
+			final long[] min = new long[ n ];
+			final long[] max = new long[ n ];
+
+			for ( int d = 0; d < n; ++d )
+			{
+				final long blockMin = gridPosition.getLongPosition( d ) * blockSize[ d ];
+				min[ d ] = Math.max( target.min( d ), blockMin );
+				max[ d ] = Math.min( target.max( d ), blockMin + blockSize[ d ] - 1 );
+			}
+
+			final Interval block = new FinalInterval( min, max );
+
+			tasks.add( () -> runWithRetries(
+					"Util.copy block min=" + Arrays.toString( min ),
+					() -> copyBlock( source, target, block ) ) );
+		}
+
+		System.out.println( "Blocks: " + tasks.size() );
+
+		runAll( tasks, service );
+	}
+
+	private static final <S extends T, T extends Type<T>> void copyBlock(
+			final RandomAccessible<S> source,
+			final RandomAccessibleInterval<T> target,
+			final Interval block ) {
+
+		LoopBuilder.setImages( Views.interval( source, block ), Views.interval( target, block ) ).forEachPixel(
+				(s, t) -> t.set( s ) );
+	}
+
+	/**
+	 * Run the action, retrying with exponential backoff if it fails (e.g.
+	 * because of transient errors of a cloud storage backend).
+	 */
+	private static Void runWithRetries( final String description, final Runnable action ) throws Exception {
+
+		Exception lastFailure = null;
+		for ( int attempt = 0; attempt < COPY_MAX_ATTEMPTS; ++attempt )
+		{
+			try
+			{
+				action.run();
+				return null;
+			}
+			catch ( final Exception e )
+			{
+				lastFailure = e;
+				if ( attempt < COPY_MAX_ATTEMPTS - 1 )
+				{
+					final long delayMs = backoffMs( attempt );
+					System.err.println( description
+							+ " attempt " + ( attempt + 1 ) + "/" + COPY_MAX_ATTEMPTS
+							+ " failed: " + e + " — retrying in " + delayMs + " ms" );
+					try
+					{
+						Thread.sleep( delayMs );
+					}
+					catch ( final InterruptedException ie )
+					{
+						Thread.currentThread().interrupt();
+						throw ie;
+					}
+				}
+			}
+		}
+		throw lastFailure;
+	}
+
+	private static void runAll( final List< Callable< Void > > tasks, final ExecutorService service ) {
 
 		try
 		{

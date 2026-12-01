@@ -26,6 +26,7 @@ import java.awt.Insets;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -130,7 +131,10 @@ public class PaintHeightField implements Callable<Void>{
 	@Option(names = {"--heightFieldMagnitude"}, required = false, description = "allows to adjust the magnitude (multiplicative factor) of heightfield change when moving it (default: 1.0)")
 	private double heightFieldMagnitude = 1.0;
 
-	@Option(names = {"--locationsFile"}, description = "full path for review locations JSON file, e.g. /nrs/flyem/render/n5/Z0720_07m_BR/review/Sec38/v3_acquire_trimmed_sp1_adaptive_ic___20210424_155438_gauss/min/locations.trautmane.json")
+	@Option(names = {"--loadThreads"}, required = false, description = "number of height field blocks that are loaded in parallel, each block in flight needs about twice its uncompressed size in memory (default: 64)")
+	private int loadThreads = 64;
+
+	@Option(names = {"--locationsFile"},description = "full path for review locations JSON file, e.g. /nrs/flyem/render/n5/Z0720_07m_BR/review/Sec38/v3_acquire_trimmed_sp1_adaptive_ic___20210424_155438_gauss/min/locations.trautmane.json")
 	private String locationsFilePath = null;
 
 	@Option(names = {"--multiSem"}, description = "FIB-SEM datasets needed to be permuted, Multi-Sem once not, plus some more parameters are different")
@@ -273,20 +277,25 @@ public class PaintHeightField implements Callable<Void>{
 		final long numElements = heightFieldSource.dimension(0) * heightFieldSource.dimension(1);
 		final boolean useArrayImg = numElements <= Integer.MAX_VALUE;
 
+		final int[] blockSize = n5Field.getDatasetAttributes(fieldGroup).getBlockSize();
+		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Height field block size: " + Arrays.toString( blockSize ));
+
 		final RandomAccessibleInterval<FloatType> heightField;
 		if (useArrayImg) {
-			System.out.println("Using ArrayImg for height field (" + numElements + " elements)");
+			System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Using ArrayImg for height field (" + numElements + " elements)");
 			heightField = new ArrayImgFactory<>(new FloatType()).create(heightFieldSource);
 		} else {
-			System.out.println("Using CellImg for height field (" + numElements + " elements, exceeds ArrayImg limit)");
-			heightField = new CellImgFactory<>(new FloatType()).create(heightFieldSource);
+			System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Using CellImg for height field (" + numElements + " elements, exceeds ArrayImg limit)");
+			heightField = new CellImgFactory<>(new FloatType(), blockSize).create(heightFieldSource);
 		}
 
-		// multi-threaded copy
-		System.out.print("Loading height field " + n5FieldPath + fieldGroup + "... " );
-		final ExecutorService service = Executors.newCachedThreadPool();
-		Util.copy(heightFieldSource, heightField, service, true );
-		System.out.println("done.");
+		// multi-threaded copy, one task per height field block so that each block is fetched exactly once;
+		// loading is network-bound, so we use many more threads than cores. The pool is still bounded because
+		// N5 holds each block in flight twice (byte buffer + array) and small blocks would mean thousands of threads
+		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Loading height field " + n5FieldPath + fieldGroup + " (" + loadThreads + " threads) ... " );
+		final ExecutorService service = Executors.newFixedThreadPool( loadThreads );
+		Util.copy(heightFieldSource, heightField, blockSize, service );
+		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): done.");
 
 		//System.out.print("Loading MANUAL heightfield.");
 		//float[] hf = (float[])new ImagePlus( "/Users/preibischs/Documents/Janelia/Projects/Male CNS+VNC Alignment/07m/VNC-Sec 29/heighfield_max_hybrid.tif" ).getProcessor().getPixels();
@@ -349,13 +358,13 @@ public class PaintHeightField implements Callable<Void>{
 			System.out.println("Copying gradients ... ");
 			gradientCopy = new ArrayImgFactory<>(new FloatType()).create(gradient);
 			Util.copy(gradient, gradientCopy, service, true);
-			service.shutdown();
 		}
 		else
 		{
 			// TODO: copy to cellimg
 			gradientCopy = gradient;
 		}
+		service.shutdown();
 
 		/*
 		new ImageJ();
