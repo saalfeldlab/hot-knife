@@ -136,13 +136,13 @@ public class SparkComputeCostMultiSem {
 		@Option(name = "--surfaceLastScale", usage = "terminal scale index, e.g. 1")
 		private int surfaceLastScale = 1;
 
-		@Option(name = "--surfaceMaxDeltaZ", usage = "maximum slope of the surface in original pixels, e.g. 0.25")
+		@Option(name = "--surfaceMaxDeltaZ", usage = "maximum slope of the surface in original pixels (s0) when processing a scale level (relative to previous deformtations of the surface), e.g. 0.25")
 		private double surfaceMaxDeltaZ = 0.2;
 
-		@Option(name = "--surfaceInitMaxDeltaZ", usage = "maximum slope of the surface in original pixels in the first scale level (initialization), e.g. 0.3")
+		@Option(name = "--surfaceInitMaxDeltaZ", usage = "maximum slope of the surface in original pixels (s0) when processing the first scale level (initialization), e.g. 0.3")
 		private double surfaceInitMaxDeltaZ = .2;
 
-		@Option(name = "--finalMaxDeltaZ", usage = "maximum slope of the surface in original pixels in the last scale level (s1 usually), e.g. 0.25")
+		@Option(name = "--finalMaxDeltaZ", usage = "maximum slope of the surface in original pixels (s0) when processing the last scale level (s1 usually, relative to previous deformtations of the surface), e.g. 0.25")
 		private double finalMaxDeltaZ = 0.25;
 
 		@Option(name = "--surfaceMinDistance", usage = "minimum distance between the both surfaces, e.g. 15")
@@ -672,6 +672,7 @@ public class SparkComputeCostMultiSem {
 			// no data available in at least one of the z-layers (or all)
 			if ( m.get().get() == 0 )
 			{
+				// TODO: if holes in the middle of the stack are a problem, here is the starting point
 				if ( pos[ 2 ] == zcorrInterval.min( 2 ) || pos[ 2 ] == zcorrInterval.max( 2 ) )
 					v.set( topLayerCost );//v.set(255 - outOfBoundsValue); // TODO: variable (average gradient from resin to sample)
 				else
@@ -741,6 +742,8 @@ public class SparkComputeCostMultiSem {
 		}
 
 		// derivative typically between 105-255, scale it (2.5 brings it back to 105 after gauss of {0,0,1})
+		// NOTE: the factor actually used below is 4, not 2.5: a topLayerCost of 105 becomes 255-(255-105)*4 = -345 (not clamped yet),
+		// which ends up at ~16 after gauss of {0,0,1} if the neighboring layers are 255 (or at 0 without --smoothCost)
 		final RandomAccessibleInterval<DoubleType> derivativeConvert = Converters.convertRAI( derivative, (i,o) -> o.setReal(255.0-((255.0-i.getRealDouble())*4)), new DoubleType() );
 
 		if (debugMode) {
