@@ -6,6 +6,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -223,21 +224,31 @@ public class SparkExportHeightFieldSurfaceMultiSemBatch
             n5.setAttribute(dataset, "downsamplingFactors", info.fieldFactors);
         }
 
-        final List<long[]> xyBlocks = new ArrayList<>();
+        // Group the x, y block columns by the heightfield block that holds their first x, y, and make each group
+        // one Spark task.  Each task then reads its heightfield block once.  Splitting the columns in row order
+        // instead makes each task read a whole strip of heightfield blocks for one row of columns, so a large
+        // heightfield block (e.g. 4096 x 4096, 64 MB) is read and decompressed by many tasks.
+        final Map<String, List<long[]>> columnsByFieldBlock = new LinkedHashMap<>();
+        long columnCount = 0;
         for (long y = 0; y < dimensions[1]; y += info.blockSize[1]) {
             for (long x = 0; x < dimensions[0]; x += info.blockSize[0]) {
-                xyBlocks.add(new long[] { x / info.blockSize[0], y / info.blockSize[1] });
+                final String fieldBlockKey = (y / info.fieldBlockSize[1]) + "," + (x / info.fieldBlockSize[0]);
+                columnsByFieldBlock.computeIfAbsent(fieldBlockKey, k -> new ArrayList<>())
+                        .add(new long[] { x / info.blockSize[0], y / info.blockSize[1] });
+                columnCount++;
             }
         }
+        final List<List<long[]>> columnGroups = new ArrayList<>(columnsByFieldBlock.values());
 
         logMessage("exportSurface: building " + dataset + " with dimensions " +
-                   Arrays.toString(dimensions) + " from " + xyBlocks.size() + " x, y block column(s)");
+                   Arrays.toString(dimensions) + " from " + columnCount + " x, y block column(s) in " +
+                   columnGroups.size() + " task(s), one per heightfield block " + Arrays.toString(info.fieldBlockSize));
 
-        sparkContext.parallelize(xyBlocks).foreachPartition(blockIterator -> {
+        sparkContext.parallelize(columnGroups, columnGroups.size()).foreach(columnGroup -> {
             try (final N5Writer n5 = N5Util.createN5Writer(info.n5RootPath)) {
                 final FieldReader fieldReader = new FieldReader(n5, info);
-                while (blockIterator.hasNext()) {
-                    writeBlockColumn(n5, info, fieldReader, blockIterator.next());
+                for (final long[] xyBlock : columnGroup) {
+                    writeBlockColumn(n5, info, fieldReader, xyBlock);
                 }
             }
         });
@@ -331,13 +342,19 @@ public class SparkExportHeightFieldSurfaceMultiSemBatch
         return true;
     }
 
-    /** Reads heightfield values, keeping the blocks it has read (a partition only touches a few of them). */
+    /**
+     * Reads heightfield values, keeping the blocks it has read.  A task's columns lie in one heightfield block,
+     * except columns that cross into the next block when the heightfield block size is not a multiple of the
+     * surface block size, so a task only touches a few blocks.
+     */
     private static class FieldReader {
 
         private final N5Reader n5;
         private final String dataset;
         private final DatasetAttributes attributes;
         private final int[] blockSize;
+        private static final int MAX_CACHED_FIELD_BLOCKS = 4;
+
         private final Map<String, DataBlock<?>> blocks = new HashMap<>();
 
         FieldReader(final N5Reader n5,
@@ -358,7 +375,8 @@ public class SparkExportHeightFieldSurfaceMultiSemBatch
 
             // missing blocks are cached as null too, so they are only looked up once
             if (! blocks.containsKey(key)) {
-                if (blocks.size() > 64) {
+                // limit memory use, a 4096 x 4096 block is 64 MB
+                if (blocks.size() >= MAX_CACHED_FIELD_BLOCKS) {
                     blocks.clear();
                 }
                 blocks.put(key, n5.readBlock(dataset, attributes, blockX, blockY));

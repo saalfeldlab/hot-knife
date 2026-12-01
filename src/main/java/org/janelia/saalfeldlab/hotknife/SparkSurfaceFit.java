@@ -114,6 +114,13 @@ public class SparkSurfaceFit implements Callable<Void>{
 		return parseCSLongArray(blockSizeString);
 	}
 
+	@Option(names = "--outputBlockSize", description = "block size in pixels for the last scale's height fields, e.g. 4096,4096.  The fit still runs on --blockSize blocks and the last scale is copied into these blocks afterwards.  Omit to keep --blockSize.")
+	private String outputBlockSizeString = null;
+
+	private long[] getOutputBlockSize() {
+		return outputBlockSizeString == null ? null : parseCSLongArray(outputBlockSizeString);
+	}
+
 	/* null: the fit that goes with the options */
 	private SurfaceFit fit = null;
 
@@ -481,7 +488,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 		sc.setLogLevel("ERROR");
 
 		callWithSparkContext(sc,
-							 getBlockSize());
+							 getBlockSize(),
+							 getOutputBlockSize());
 
 		sc.close();
 
@@ -516,9 +524,40 @@ public class SparkSurfaceFit implements Callable<Void>{
 	}
 
 	public void callWithSparkContext(final JavaSparkContext sc, final long[] blockSize) throws IOException {
+		callWithSparkContext(sc, blockSize, null);
+	}
+
+	/**
+	 * Fit the height fields from firstScaleIndex down to lastScaleIndex.
+	 *
+	 * @param sc spark context
+	 * @param blockSize 2D block size for the fit tasks and the stored height fields at each scale after the first
+	 *                  (the first scale is fit in one piece and stored with 1024,1024 blocks)
+	 * @param outputBlockSize 2D block size for the stored last scale height fields, or null to use blockSize.
+	 *                        The last scale is still fit on blockSize blocks into a temporary group and then
+	 *                        copied into outputBlockSize blocks, so larger output blocks do not make the fit
+	 *                        tasks larger (see {@link #reblockHeightFields} for why).
+	 *
+	 * @throws IOException if something goes wrong with the n5 containers
+	 */
+	public void callWithSparkContext(final JavaSparkContext sc,
+									 final long[] blockSize,
+									 final long[] outputBlockSize)
+			throws IOException {
 
 		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
 		final int normalAxis = normalAxis(multiSem);
+
+		final boolean reblockLastScale = (outputBlockSize != null) &&
+										 (lastScaleIndex < firstScaleIndex) &&
+										 (! Arrays.equals(outputBlockSize, blockSize));
+		final String lastScaleGroup = outGroup + "/s" + lastScaleIndex;
+		final String lastScaleFitGroup = lastScaleGroup + "_fit";
+
+		// when only one scale is processed, the initialization writes it directly with the output block size
+		final int[] initBlockSize = ((outputBlockSize != null) && (lastScaleIndex == firstScaleIndex)) ?
+									new int[] {(int) outputBlockSize[0], (int) outputBlockSize[1]} :
+									new int[] {1024, 1024};
 
 		// initialize, as a job with one task so that the fit does not run on the driver
 		{ // scope to declare variables with duplicate names
@@ -530,7 +569,16 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final String groupName = outGroup + "/s" + firstScaleIndex;
 			final double initMaxDeltaZ = this.initMaxDeltaZ;
 			sc.parallelize(Collections.singletonList(0), 1).foreach(
-					i -> fitFromScratch(n5Path, n5FieldPath, dataset, groupName, initMaxDeltaZ, normalAxis, fit));
+					i -> fitFromScratch(n5Path, n5FieldPath, dataset, groupName, initMaxDeltaZ, normalAxis, fit, initBlockSize));
+		}
+
+		if (reblockLastScale) {
+			// remove anything left by an earlier run that failed before it finished copying
+			final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
+			if (n5Field.exists(lastScaleFitGroup)) {
+				N5RetryUtil.executeMetadataWriteWithRetry(() -> n5Field.remove(lastScaleFitGroup),
+													  "remove " + lastScaleFitGroup);
+			}
 		}
 
 		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
@@ -547,13 +595,107 @@ public class SparkSurfaceFit implements Callable<Void>{
 					n5FieldPath,
 					inGroup + "/s" + s,
 					outGroup + "/s" + (s + 1),
-					outGroup + "/s" + s,
+					((s == lastScaleIndex) && reblockLastScale) ? lastScaleFitGroup : outGroup + "/s" + s,
 					blockSize,
 					blockPadding,
 					maxDeltaZ,
 					normalAxis,
 					fit );
 		}
+
+		if (reblockLastScale) {
+			reblockHeightFields(sc, n5FieldPath, lastScaleFitGroup, lastScaleGroup, fit.surfaceNames(), outputBlockSize);
+			final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> n5Field.remove(lastScaleFitGroup),
+													  "remove " + lastScaleFitGroup);
+		}
+	}
+
+	/**
+	 * Copy the height fields of one scale into datasets with a different block size.
+	 * Each Spark task writes one output block, and output blocks that are all 0 (no surface) are not written,
+	 * the same as the fit leaves blocks with an empty mask unwritten.
+	 * <p>
+	 * Why the last scale is fit at one block size and then copied, rather than written directly with larger blocks:
+	 * the fit block size is also the Spark task grid, because each fit task processes and writes exactly one
+	 * height field block.  An n5 block can only be written whole, so several small fit tasks cannot share one
+	 * large output block.  Fitting directly with large blocks would therefore make each task fit a much larger
+	 * area (16 times the area for 4096 instead of 1024 blocks), which needs far more memory per task and leaves
+	 * 1/16 as many tasks to spread across the executors.  Copying after keeps the fit tasks small and only
+	 * costs one extra, much cheaper pass over the last scale.
+	 *
+	 * @param sc spark context
+	 * @param n5FieldPath n5 container for height fields, both input and output
+	 * @param inGroup input height field scale group, e.g. /heightfields/w61_s070_r00/s1_fit
+	 * @param outGroup output height field scale group, e.g. /heightfields/w61_s070_r00/s1
+	 * @param fieldNames names of the height field datasets in the groups
+	 * @param outBlockSize 2D block size for the output datasets
+	 *
+	 * @throws IOException if something goes wrong with the n5 container
+	 */
+	public static void reblockHeightFields(
+			final JavaSparkContext sc,
+			final String n5FieldPath,
+			final String inGroup,
+			final String outGroup,
+			final List<String> fieldNames,
+			final long[] outBlockSize) throws IOException {
+
+		final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
+
+		final double[] downsamplingFactors = n5Field.getAttribute(inGroup, "downsamplingFactors", double[].class);
+		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+			n5Field.createGroup(outGroup);
+			n5Field.setAttribute(outGroup, "downsamplingFactors", downsamplingFactors);
+		}, "create " + outGroup);
+
+		final int[] outBlockSizeInt = new int[] {(int) outBlockSize[0], (int) outBlockSize[1]};
+		final long[] dimensions = n5Field.getDatasetAttributes(inGroup + "/" + fieldNames.get(0)).getDimensions();
+
+		for (final String fieldName : fieldNames) {
+			final String inDataset = inGroup + "/" + fieldName;
+			final String outDataset = outGroup + "/" + fieldName;
+			final DatasetAttributes outAttributes = new DatasetAttributes(dimensions,
+																		  outBlockSizeInt,
+																		  DataType.FLOAT32,
+																		  new GzipCompression());
+			final Double avg = n5Field.getAttribute(inDataset, "avg", Double.class);
+			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
+				n5Field.createDataset(outDataset, outAttributes);
+				if (avg != null) {
+					n5Field.setAttribute(outDataset, "avg", avg);
+				}
+			}, "create " + outDataset);
+		}
+
+		System.out.println("reblock " + inGroup + " to " + outGroup + " with block size " +
+						   Arrays.toString(outBlockSizeInt));
+
+		final JavaRDD<long[][]> grid = sc.parallelize(Grid.create(dimensions, outBlockSizeInt));
+		grid.foreach(cell -> {
+			final N5Writer n5 = N5Util.createN5Writer(n5FieldPath);
+			final long[] max = new long[cell[0].length];
+			Arrays.setAll(max, d -> cell[0][d] + cell[1][d] - 1);
+			final FinalInterval interval = new FinalInterval(cell[0], max);
+			for (final String fieldName : fieldNames) {
+				final RandomAccessibleInterval<FloatType> field = N5Utils.open(n5, inGroup + "/" + fieldName);
+				final IntervalView<FloatType> block = Views.interval(field, interval);
+				if (isAllZero(block)) {
+					continue;
+				}
+				final String outDataset = outGroup + "/" + fieldName;
+				N5Utils.saveBlock(block, n5, outDataset, n5.getDatasetAttributes(outDataset));
+			}
+		});
+	}
+
+	private static boolean isAllZero(final Iterable<FloatType> values) {
+		for (final FloatType value : values) {
+			if (value.get() != 0) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -562,6 +704,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 * @param dataset the cost
 	 * @param groupName group of the height fields
 	 * @param initMaxDeltaZ maximum slope of the surfaces in original pixels
+	 * @param blockSize 2D block size of the height fields
 	 */
 	private static void fitFromScratch(
 			final String n5Path,
@@ -570,7 +713,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final String groupName,
 			final double initMaxDeltaZ,
 			final int normalAxis,
-			final SurfaceFit fit) throws IOException {
+			final SurfaceFit fit,
+			final int[] blockSize) throws IOException {
 
 		final N5Reader n5 = N5Util.createN5Reader(n5Path);
 		final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
@@ -603,7 +747,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final double avg = weightedAverage(Views.flatIterable(heightField), Views.flatIterable(mask));
 			System.out.println( heightFieldDataset + " avg: " + avg );
 			N5RetryUtil.executeMetadataWriteWithRetry(() -> {
-				N5Utils.save(heightField, n5Writer, heightFieldDataset, new int[] {1024, 1024}, new GzipCompression());
+				N5Utils.save(heightField, n5Writer, heightFieldDataset, blockSize, new GzipCompression());
 				n5Writer.setAttribute(heightFieldDataset, "avg", avg);
 			}, "save " + heightFieldDataset);
 		}

@@ -180,6 +180,7 @@ public class SparkComputeCostMultiSemBatch
                         "--bottomLayerCost", "215", // pushed the max surface to where the tissue meets the edge of the image
                         "--surfaceN5Output", hfDataset,
                         "--surfaceBlockSize", "1024,1024",
+                        "--surfaceOutputBlockSize", "4096,4096", // fit runs on 1024,1024 blocks, s1 is then copied into 4096,4096 blocks
                         "--surfaceFirstScale", "8",
                         "--surfaceLastScale", "1",
                         "--maxDeltaZ", "0.1", // prevented the jumps of two pixels

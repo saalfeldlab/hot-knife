@@ -159,6 +159,13 @@ public class SparkComputeCostMultiSem {
 			return parseCSLongArray(surfaceBlockSizeString);
 		}
 
+		@Option(name = "--surfaceOutputBlockSize", usage = "block size in pixels for the last scale's height fields, e.g. 4096,4096.  The surface fit still runs on --surfaceBlockSize blocks and the last scale is copied into these blocks afterwards.  Omit to keep --surfaceBlockSize.")
+		private String surfaceOutputBlockSizeString = null;
+
+		private long[] getSurfaceOutputBlockSize() {
+			return surfaceOutputBlockSizeString == null ? null : parseCSLongArray(surfaceOutputBlockSizeString);
+		}
+
 		@Option(name = "--localSparkBindAddress", usage = "specify Spark bind address as localhost")
 		private boolean localSparkBindAddress = false;
 
@@ -243,7 +250,7 @@ public class SparkComputeCostMultiSem {
 				options.maxDeltaZ,
 				2,
 				surfaceFit());
-		sparkSurfaceFit.callWithSparkContext(sparkContext, options.getSurfaceBlockSize());
+		sparkSurfaceFit.callWithSparkContext(sparkContext, options.getSurfaceBlockSize(), options.getSurfaceOutputBlockSize());
 
 		// everything that flattens does so between two surfaces, the other one is the first layer of the volume
 		// (blocks that do not exist are 0)
