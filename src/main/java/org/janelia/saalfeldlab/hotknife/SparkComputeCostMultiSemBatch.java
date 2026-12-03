@@ -133,7 +133,7 @@ public class SparkComputeCostMultiSemBatch
                         "--surfaceLastScale", "1",
                         "--surfaceInitMaxDeltaZ", "0.1",
                         "--surfaceMaxDeltaZ", "0.1", // prevented the jumps of two pixels
-                        "--finalMaxDeltaZ", "0.2",
+                        "--finalMaxDeltaZ", "0.3",
                         "--median",
                         "--smoothCost"
                 };
