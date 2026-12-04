@@ -26,6 +26,7 @@ import java.awt.Insets;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -79,7 +80,6 @@ import net.imglib2.img.array.ArrayImgFactory;
 import net.imglib2.img.array.ArrayImgs;
 import net.imglib2.img.cell.CellImgFactory;
 import net.imglib2.img.basictypeaccess.AccessFlags;
-import net.imglib2.img.basictypeaccess.FloatAccess;
 import net.imglib2.img.basictypeaccess.array.FloatArray;
 import net.imglib2.img.display.imagej.ImageJFunctions;
 import net.imglib2.interpolation.randomaccess.NLinearInterpolatorFactory;
@@ -107,7 +107,7 @@ public class PaintHeightField implements Callable<Void>{
 	@Option(names = {"-i", "--n5Path"}, required = true, description = "N5 path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
 	private String n5Path = null;
 
-	@Option(names = {"-j", "--n5FieldPath"}, required = false, description = "N5 output path for height field, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
+	@Option(names = {"-j", "--n5FieldPath"}, description = "N5 output path for height field, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
 	private String n5FieldPath = null;
 
 	@Option(names = {"-d", "--n5Raw"}, required = true, description = "N5 input group for raw, e.g. /raw")
@@ -122,16 +122,16 @@ public class PaintHeightField implements Callable<Void>{
 	@Option(names = {"-s", "--scale"}, required = true,  split=",", description = "downsampling factors, e.g. 6,6,1")
 	private int[] downsamplingFactors = null;
 
-	@Option(names = {"-hfo", "--heightfieldOffset"}, required = false,  split=",", description = "offset of the heightfield (at the respective input resolution), e.g. 46,46,46")
+	@Option(names = {"-hfo", "--heightfieldOffset"},  split=",", description = "offset of the heightfield (at the respective input resolution), e.g. 46,46,46")
 	private int[] heightfieldOffset = null;
 
 	@Option(names = {"-o", "--offset"}, required = true, description = "offset from the target surface, this will be at z=0, e.g. 3")
 	private double offset = 0;
 
-	@Option(names = {"--heightFieldMagnitude"}, required = false, description = "allows to adjust the magnitude (multiplicative factor) of heightfield change when moving it (default: 1.0)")
+	@Option(names = {"--heightFieldMagnitude"}, description = "allows to adjust the magnitude (multiplicative factor) of heightfield change when moving it (default: 1.0)")
 	private double heightFieldMagnitude = 1.0;
 
-	@Option(names = {"--loadThreads"}, required = false, description = "number of height field blocks that are loaded in parallel, each block in flight needs about twice its uncompressed size in memory (default: 64)")
+	@Option(names = {"--loadThreads"}, description = "number of height field blocks that are loaded in parallel, each block in flight needs about twice its uncompressed size in memory (default: 64)")
 	private int loadThreads = 64;
 
 	@Option(names = {"--locationsFile"},description = "full path for review locations JSON file, e.g. /nrs/flyem/render/n5/Z0720_07m_BR/review/Sec38/v3_acquire_trimmed_sp1_adaptive_ic___20210424_155438_gauss/min/locations.trautmane.json")
@@ -140,7 +140,7 @@ public class PaintHeightField implements Callable<Void>{
 	@Option(names = {"--multiSem"}, description = "FIB-SEM datasets needed to be permuted, Multi-Sem once not, plus some more parameters are different")
 	private boolean multiSem = false;
 
-	FinalVoxelDimensions voxelDimensions = new FinalVoxelDimensions("px", new double[]{1, 1, 1});
+	FinalVoxelDimensions voxelDimensions = new FinalVoxelDimensions("px", 1, 1, 1);
 
 	/*
 	--n5Path=/nrs/flyem/render/n5/Z0720_07m_BR
@@ -181,24 +181,21 @@ public class PaintHeightField implements Callable<Void>{
 
 		// default input trigger config, disables "control button1" drag in bdv
 		// (collides with default of "move annotation")
-		final InputTriggerConfig config = new InputTriggerConfig(
-				Arrays
-						.asList(
-								new InputTriggerDescription[]{new InputTriggerDescription(
-										new String[]{"not mapped"},
-										"drag rotate slow",
-										"bdv")}));
 
-		return config;
+		return new InputTriggerConfig(
+				Collections.singletonList(
+						new InputTriggerDescription(
+								new String[]{"not mapped"},
+								"drag rotate slow",
+								"bdv")));
 	}
 
 
 
 
 
-	public static final void main(final String... args) throws IOException, InterruptedException, ExecutionException {
-
-		CommandLine.call(new PaintHeightField(), args);
+	public static void main(final String... args) throws IOException, InterruptedException, ExecutionException {
+		new CommandLine(new PaintHeightField()).execute(args);
 	}
 
 	@SuppressWarnings("unchecked")
@@ -234,7 +231,7 @@ public class PaintHeightField implements Callable<Void>{
 
 			final String mipmapName = rawGroup + "/s" + s;
 			System.out.println( mipmapName );
-			final RandomAccessibleInterval<UnsignedByteType> raw = (RandomAccessibleInterval<UnsignedByteType>)N5Utils.openVolatile(n5, mipmapName);
+			final RandomAccessibleInterval<UnsignedByteType> raw = N5Utils.openVolatile(n5, mipmapName);
 			rawMipmaps[s] = multiSem ? raw : Views.permute(raw, 1, 2);
 			double[] scale = n5.getAttribute(mipmapName, "downsamplingFactors", double[].class);
 			if (scale == null)
@@ -262,11 +259,11 @@ public class PaintHeightField implements Callable<Void>{
 		// add offsets from DL prediction
 		if ( heightfieldOffset != null )
 		{
-			System.out.println( "correcting heighfield offset (from DL predictions): " + net.imglib2.util.Util.printCoordinates( heightfieldOffset ) );
+			System.out.println("correcting heightfield offset (from DL predictions): " + net.imglib2.util.Util.printCoordinates(heightfieldOffset));
 
 			final long[] min = new long[] { 0, 0 };
-			final long[] max = new long[] { heightFieldSource.dimension( 0 ) + heightfieldOffset[ 0 ] * 2, heightFieldSource.dimension( 1 ) + heightfieldOffset[ 1 ] * 2  };
-			heightFieldSource = Views.interval( Views.translate( Views.extendBorder( heightFieldSource ), new long[] { heightfieldOffset[ 0 ], heightfieldOffset[ 1 ] } ), min, max);
+			final long[] max = new long[] { heightFieldSource.dimension(0) + heightfieldOffset[0] * 2L, heightFieldSource.dimension(1) + heightfieldOffset[1] * 2L};
+			heightFieldSource = Views.interval(Views.translate(Views.extendBorder(heightFieldSource), heightfieldOffset[0], heightfieldOffset[1]), min, max);
 
 			// correct the location of the surface
 			heightFieldSource = Converters.convert( heightFieldSource, (i,o) -> o.set( (i.get() + heightfieldOffset[ 2 ]) /* downsamplingFactors[ 2 ]*/), new FloatType() );
@@ -289,7 +286,7 @@ public class PaintHeightField implements Callable<Void>{
 			heightField = new CellImgFactory<>(new FloatType(), blockSize).create(heightFieldSource);
 		}
 
-		// multi-threaded copy, one task per height field block so that each block is fetched exactly once;
+		// multithreaded copy, one task per height field block so that each block is fetched exactly once;
 		// loading is network-bound, so we use many more threads than cores. The pool is still bounded because
 		// N5 holds each block in flight twice (byte buffer + array) and small blocks would mean thousands of threads
 		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Loading height field " + n5FieldPath + fieldGroup + " (" + loadThreads + " threads) ... " );
@@ -368,7 +365,7 @@ public class PaintHeightField implements Callable<Void>{
 
 		/*
 		new ImageJ();
-		ImageJFunctions.show( heightField ).setTitle( "heighfield");
+		ImageJFunctions.show( heightField ).setTitle("heightfield");
 		ImagePlus grad = ImageJFunctions.show( gradientCopy );
 		grad.setTitle( "gradients");
 		grad.setDisplayRange(0, 10);

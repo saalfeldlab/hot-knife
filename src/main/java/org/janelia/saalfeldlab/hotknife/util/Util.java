@@ -71,7 +71,7 @@ public class Util {
 		return capped / 2 + ThreadLocalRandom.current().nextLong(capped / 2 + 1);
 	}
 
-	public static final <T extends Type<T>> void copy(
+	public static <T extends Type<T>> void copy(
 			final RandomAccessible<? extends T> source,
 			final RandomAccessibleInterval<T> target) {
 
@@ -79,7 +79,7 @@ public class Util {
 				pair -> pair.getB().set(pair.getA()));
 	}
 
-	public static final <T extends Type<T>> void copy(
+	public static <T extends Type<T>> void copy(
 			final RandomAccessible<? extends T> source,
 			final RandomAccessibleInterval<T> target,
 			final ExecutorService service,
@@ -94,7 +94,7 @@ public class Util {
 		if ( shuffle )
 			Collections.shuffle( portions );
 
-		final ArrayList< Callable< Void > > tasks = new ArrayList< Callable< Void > >();
+		final ArrayList< Callable< Void > > tasks = new ArrayList<>();
 
 		final IterableInterval< ? extends T > sourceIterable = Views.flatIterable( Views.interval( source, target ) );
 		final IterableInterval< T > targetIterable = Views.flatIterable( target );
@@ -119,7 +119,7 @@ public class Util {
 
 	/**
 	 * Copy source into target using one task per block.
-	 *
+	 * <p>
 	 * The block grid is anchored at the origin (like the block grid of an N5
 	 * dataset), so if source is an N5 dataset and blockSize its block size,
 	 * every block is fetched exactly once and by a single task. The number of
@@ -128,7 +128,7 @@ public class Util {
 	 *
 	 * @param blockSize size of the blocks, typically the block size of the source dataset
 	 */
-	public static final <T extends Type<T>> void copy(
+	public static <T extends Type<T>> void copy(
 			final RandomAccessible<? extends T> source,
 			final RandomAccessibleInterval<T> target,
 			final int[] blockSize,
@@ -173,7 +173,7 @@ public class Util {
 		runAll( tasks, service );
 	}
 
-	private static final <S extends T, T extends Type<T>> void copyBlock(
+	private static <S extends T, T extends Type<T>> void copyBlock(
 			final RandomAccessible<S> source,
 			final RandomAccessibleInterval<T> target,
 			final Interval block ) {
@@ -239,7 +239,7 @@ public class Util {
 		}
 	}
 
-	public static final FloatProcessor materialize(final RandomAccessibleInterval<FloatType> source) {
+	public static FloatProcessor materialize(final RandomAccessibleInterval<FloatType> source) {
 		final FloatProcessor target = new FloatProcessor((int) source.dimension(0), (int) source.dimension(1));
 		Util.copy(
 				Views.zeroMin(source),
@@ -259,12 +259,12 @@ public class Util {
 				i -> array[i] * scale);
 	}
 
-	public static final ArrayList<Pair<Long,Long>> divideIntoPortions( final long imageSize )
+	public static ArrayList<Pair<Long,Long>> divideIntoPortions( final long imageSize )
 	{
-		return divideIntoPortions(imageSize, 64l*64l*64l );
+		return divideIntoPortions(imageSize, 64L * 64L * 64L);
 	}
 
-	public static final ArrayList<Pair<Long,Long>> divideIntoPortions( final long imageSize, final long defaultChunkLength )
+	public static ArrayList<Pair<Long,Long>> divideIntoPortions( final long imageSize, final long defaultChunkLength )
 	{
 		int numPortions;
 
@@ -293,7 +293,7 @@ public class Util {
 			// move to the starting position of the current thread
 			final long startPosition = portionID * threadChunkSize;
 
-			// the last thread may has to run longer if the number of pixels cannot be divided by the number of threads
+			// the last thread may have to run longer if the number of pixels cannot be divided by the number of threads
 			final long loopSize;
 			if ( portionID == numPortions - 1 )
 				loopSize = threadChunkSize + threadChunkMod;
@@ -308,7 +308,7 @@ public class Util {
 
 	/**
 	 * Flatten a group name.
-	 *
+	 * <p>
 	 * Removes optional leading <code>separator</code> and replaces all others by <code>replacement</code>.
 	 *
 	 * @param groupName

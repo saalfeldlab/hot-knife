@@ -20,30 +20,19 @@ import bdv.util.Bdv;
 import bdv.util.BdvFunctions;
 import bdv.util.BdvOptions;
 import bdv.util.volatiles.SharedQueue;
-import bdv.util.volatiles.VolatileViews;
 import ij.ImageJ;
-import net.imglib2.FinalInterval;
-import net.imglib2.RandomAccess;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.cache.volatiles.CacheHints;
 import net.imglib2.cache.volatiles.LoadingStrategy;
-import net.imglib2.realtransform.RealTransform;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
-import net.imglib2.type.numeric.real.FloatType;
 import net.imglib2.util.Util;
-import net.imglib2.view.SubsampleIntervalView;
 import net.imglib2.view.Views;
 import net.imglib2.converter.Converters;
 import net.imglib2.img.display.imagej.ImageJFunctions;
 import net.imglib2.multithreading.SimpleMultiThreading;
 
-import org.janelia.saalfeldlab.hotknife.util.Grid;
-import org.janelia.saalfeldlab.hotknife.util.Show;
-import org.janelia.saalfeldlab.hotknife.util.Transform;
-import org.janelia.saalfeldlab.n5.N5FSReader;
 import org.janelia.saalfeldlab.n5.N5Reader;
-import org.janelia.saalfeldlab.n5.N5Writer;
 import org.janelia.saalfeldlab.n5.imglib2.N5Utils;
 import org.janelia.saalfeldlab.n5.universe.N5Factory;
 import org.janelia.saalfeldlab.n5.universe.N5Factory.StorageFormat;
@@ -53,9 +42,6 @@ import org.kohsuke.args4j.Option;
 
 import java.io.IOException;
 import java.io.Serializable;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -65,7 +51,6 @@ import java.util.concurrent.ExecutionException;
  */
 public class ViewCost {
 
-	@SuppressWarnings("serial")
 	public static class Options extends AbstractOptions implements Serializable {
 
 		@Option(name = "--n5Path", required = true, usage = "N5 path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
@@ -108,7 +93,7 @@ public class ViewCost {
 		}
 	}
 
-	public static final void main(String... args) throws IOException, InterruptedException, ExecutionException {
+	public static void main(String... args) throws IOException, InterruptedException, ExecutionException {
 
 		//args = new String[]{"--n5Path","/home/kharrington/Data/portableVNC.n5","-i","/z33/v2_acquire_1_7270_sp2___20200804_184632_s0_crop001/","--cost",""};
 
@@ -120,14 +105,9 @@ public class ViewCost {
 
 		new ImageJ();
 
-		//final N5Reader n5 = new N5FSReader(options.getN5Path());
 		final N5Reader n5 = new N5Factory().openWriter( StorageFormat.N5, options.getN5Path() );
 
 		Bdv bdv = null;
-
-		final int numProc = Math.max( 1, Runtime.getRuntime().availableProcessors() / 2 );
-		final SharedQueue queue = new SharedQueue( numProc );
-		final CacheHints cacheHints = new CacheHints( LoadingStrategy.VOLATILE, 0, true );
 
 		RandomAccessibleInterval<UnsignedByteType> raw = Views.zeroMin(N5Utils.open(n5, options.getRawGroup(), new UnsignedByteType()));
 		RandomAccessibleInterval<UnsignedByteType> cost = Views.zeroMin(N5Utils.open(n5, options.getCostGroup(), new UnsignedByteType()));
