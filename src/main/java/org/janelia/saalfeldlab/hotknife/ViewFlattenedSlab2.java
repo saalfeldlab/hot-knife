@@ -66,13 +66,15 @@ public class ViewFlattenedSlab2 implements Callable<Void>{
 	@Option(names = {"--scale"}, required = true,  split=",", description = "initial scale index, e.g. 1")
 	private int[] scaleIndices = null;
 
-	private boolean useVolatile = true;
+	@Option(names = {"--multiSem"}, description = "the raw data is xyz with the surface normal z (multi-SEM), not xzy (FIB-SEM)")
+	private boolean multiSem = false;
 
-	private int padding = 1000;
+	private static final boolean USE_VOLATILE = true;
+	private static final int PADDING = 1000;
 
 	FinalVoxelDimensions voxelDimensions = new FinalVoxelDimensions("px", new double[]{1, 1, 1});
 
-	public static final FunctionRandomAccessible<DoubleType> zPlane(
+	public static FunctionRandomAccessible<DoubleType> zPlane(
 			final double offset,
 			final double scale,
 			final double stretch) {
@@ -86,7 +88,7 @@ public class ViewFlattenedSlab2 implements Callable<Void>{
 				DoubleType::new);
 	}
 
-	public static final FunctionRandomAccessible<DoubleType> zRange(
+	public static FunctionRandomAccessible<DoubleType> zRange(
 			final double min,
 			final double max,
 			final double scale,
@@ -104,9 +106,8 @@ public class ViewFlattenedSlab2 implements Callable<Void>{
 	}
 
 
-	public static final void main(final String... args) throws IOException, InterruptedException, ExecutionException {
-
-		CommandLine.call(new ViewFlattenedSlab2(), args);
+	public static void main(final String... args) throws IOException, InterruptedException, ExecutionException {
+		new CommandLine(new ViewFlattenedSlab2()).execute(args);
 	}
 
 
@@ -131,7 +132,8 @@ public class ViewFlattenedSlab2 implements Callable<Void>{
 		for (int s = 0; s < numScales; ++s) {
 
 			final String mipmapName = rawGroup + "/s" + s;
-			rawMipmaps[s] = Views.permute((RandomAccessibleInterval<UnsignedByteType>)N5Utils.openVolatile(n5, mipmapName), 1, 2);
+			final RandomAccessibleInterval<UnsignedByteType> raw = N5Utils.openVolatile(n5, mipmapName);
+			rawMipmaps[s] = multiSem ? raw : Views.permute(raw, 1, 2);
 			double[] scale = n5.getAttribute(mipmapName, "downsamplingFactors", double[].class);
 			if (scale == null)
 				scale = new double[] {1, 1, 1};
@@ -150,7 +152,7 @@ public class ViewFlattenedSlab2 implements Callable<Void>{
 
 		BdvStackSource<?> bdv = null;
 
-		bdv = Show.mipmapSource(useVolatile ? rawMipmapSource.asVolatile(queue) : rawMipmapSource, bdv, options.addTo(bdv));
+		bdv = Show.mipmapSource(USE_VOLATILE ? rawMipmapSource.asVolatile(queue) : rawMipmapSource, bdv, options.addTo(bdv));
 
 
 		for (final int s : scaleIndices) {
@@ -185,7 +187,7 @@ public class ViewFlattenedSlab2 implements Callable<Void>{
 							"flattened raw " + s);
 
 			final Source<?> volatileMipmapSource;
-			if (useVolatile)
+			if (USE_VOLATILE)
 				volatileMipmapSource = mipmapSource.asVolatile(queue);
 			else
 				volatileMipmapSource = mipmapSource;
@@ -196,8 +198,8 @@ public class ViewFlattenedSlab2 implements Callable<Void>{
 			/* surfaces */
 			final IntervalView<DoubleType> zRange = Views.interval(
 					zRange(minAvg, maxAvg, 255, 1),
-					new long[] {0, 0, Math.round(min) - padding},
-					new long[] {rawMipmaps[0].dimension(0), rawMipmaps[0].dimension(1), Math.round(max) + padding});
+					new long[] {0, 0, Math.round(min) - PADDING},
+					new long[] {rawMipmaps[0].dimension(0), rawMipmaps[0].dimension(1), Math.round(max) + PADDING});
 
 			final RandomAccessibleInterval<DoubleType> transformedSource =
 					Transform.createTransformedInterval(
