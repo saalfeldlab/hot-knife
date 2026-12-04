@@ -152,6 +152,9 @@ public class SparkComputeCostMultiSem {
 		@Option(name = "--maxDeltaZ", usage = "maximum slope of the surface in original pixels, at all scale levels (default: 0.2)")
 		private double maxDeltaZ = 0.2;
 
+		@Option(name = "--scaleMaxDeltaZ", usage = "maximum slope of the surface in original pixels for individual scale levels, as comma separated scale:slope pairs, e.g. 6:0.3 to use 0.3 only when processing s6.  A scale level listed here uses this slope instead of --maxDeltaZ.")
+		private String scaleMaxDeltaZ = null;
+
 		@Option(name = "--surfaceBlockSize", usage = "surface block size in pixels, e.g. 128,128")
 		private String surfaceBlockSizeString = "128,128";
 
@@ -192,6 +195,13 @@ public class SparkComputeCostMultiSem {
 								parser,
 								"--costSteps must be three comma-separated integers, e.g. 6,6,1, not '" + costStepsStrings[i] + "'",
 								null);
+				}
+
+				// fail here rather than after the cost has been computed if the per-scale slopes are not usable
+				try {
+					SparkSurfaceFit.parseScaleMaxDeltaZ(scaleMaxDeltaZ, surfaceFirstScale, surfaceLastScale);
+				} catch (final IllegalArgumentException e) {
+					throw new CmdLineException(parser, "--scaleMaxDeltaZ: " + e.getMessage(), e);
 				}
 
 				parsedSuccessfully = true;
@@ -248,6 +258,7 @@ public class SparkComputeCostMultiSem {
 				options.maxDeltaZ,
 				options.maxDeltaZ,
 				options.maxDeltaZ,
+				options.scaleMaxDeltaZ,
 				2,
 				surfaceFit());
 		sparkSurfaceFit.callWithSparkContext(sparkContext, options.getSurfaceBlockSize(), options.getSurfaceOutputBlockSize());
