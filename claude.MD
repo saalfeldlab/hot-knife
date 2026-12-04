@@ -373,6 +373,7 @@ Hot-knife is an Apache Spark-based pipeline for processing large-scale 3D electr
   - The graph cut of a fit task grows with block area × search range (about 10 GB of heap for a 1024×1024 block at ±13, 30 GB at ±39), so SparkSurfaceFit fits a scale with a wide search range in smaller blocks (512×512 for `6:0.3`) and stores that scale's height field with that block size
   - Keep the search range of every scale well below the slab thickness: on an 82 layer slab ±77 (0.3 at s7) put the bottom surface onto the top layer
 - **surfaceMinDistance**: Minimum distance between top and bottom surface, only enforced when the first scale is fit (e.g., 15 for fly MultiSEM; with 1 the bottom surface dropped onto the top layer)
+- **See**: SURFACE_FIT_TUNING.md for how to test these surface parameters locally against an archived cluster run before a new try (tools in `run_scripts/multi-sem/surface-fit-replay/`)
 - **axis**: Which surfaces to detect (0=top, 2=bottom, or both)
 
 ### Alignment Parameters
