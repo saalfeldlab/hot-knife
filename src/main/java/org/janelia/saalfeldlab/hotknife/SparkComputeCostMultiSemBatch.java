@@ -125,7 +125,7 @@ public class SparkComputeCostMultiSemBatch
                         "--topLayerCost", "105",
                         "--bottomLayerCost", "215", // pushed the max surface to where the tissue meets the edge of the image
                         "--surfaceN5Output", rawStack.getHeightfieldsDataset(),
-                        "--surfaceMinDistance", "1",
+                        "--surfaceMinDistance", "15", // with 1 the max surface dropped onto the top layer at s8 (try8, try9)
                         "--surfaceMaxDistance", "0",
                         "--surfaceBlockSize", "1024,1024",
                         "--surfaceOutputBlockSize", "4096,4096", // fit runs on 1024,1024 blocks, s1 is then copied into 4096,4096 blocks
@@ -133,6 +133,7 @@ public class SparkComputeCostMultiSemBatch
                         "--surfaceLastScale", "1",
                         "--surfaceInitMaxDeltaZ", "0.1",
                         "--surfaceMaxDeltaZ", "0.1", // prevented the jumps of two pixels
+                        "--surfaceScaleMaxDeltaZ", "6:0.3", // s6 searches +-39 instead of +-13 layers, to reach tissue edges far above the bottom layer
                         "--finalMaxDeltaZ", "0.3",
                         "--median",
                         "--smoothCost"

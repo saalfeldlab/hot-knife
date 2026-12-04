@@ -23,6 +23,8 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 
@@ -128,6 +130,12 @@ public class SparkSurfaceFit implements Callable<Void>{
 	@Option(names = {"--finalMaxDeltaZ"}, description = "maximum slope of the surface in original pixels in the last scale level (s1 usually), e.g. 0.25")
 	private double finalMaxDeltaZ = 0.25;
 
+	@Option(names = {"--scaleMaxDeltaZ"}, description = "maximum slope of the surface in original pixels for individual scale levels, as comma separated scale:slope pairs, e.g. 6:0.3 or 6:0.3,5:0.2.  A scale level listed here uses this slope instead of --maxDeltaZ, --initMaxDeltaZ or --finalMaxDeltaZ.")
+	private String scaleMaxDeltaZString = null;
+
+	/** slopes parsed from scaleMaxDeltaZString by scale index, parsed on first use */
+	private Map<Integer, Double> scaleMaxDeltaZ = null;
+
 	@Option(names = {"--minDistance"}, description = "minimum distance between the both surfaces, e.g. 1000")
 	private double minDistance = 1;
 
@@ -184,6 +192,43 @@ public class SparkSurfaceFit implements Callable<Void>{
 						   final double maxDistance,
 						   final boolean multiSem,
 						   final boolean useVisualization) {
+		this(n5Path,
+			 n5FieldPath,
+			 inGroup,
+			 rawGroup,
+			 outGroup,
+			 firstScaleIndex,
+			 lastScaleIndex,
+			 maxDeltaZ,
+			 initMaxDeltaZ,
+			 finalMaxDeltaZ,
+			 null,
+			 minDistance,
+			 maxDistance,
+			 multiSem,
+			 useVisualization);
+	}
+
+	/**
+	 * @param scaleMaxDeltaZString maximum slope for individual scale levels as comma separated scale:slope pairs,
+	 *                             e.g. 6:0.3, or null to use maxDeltaZ, initMaxDeltaZ and finalMaxDeltaZ everywhere
+	 *                             (see {@link #parseScaleMaxDeltaZ})
+	 */
+	public SparkSurfaceFit(final String n5Path,
+						   final String n5FieldPath,
+						   final String inGroup,
+						   final String rawGroup,
+						   final String outGroup,
+						   final int firstScaleIndex,
+						   final int lastScaleIndex,
+						   final double maxDeltaZ,
+						   final double initMaxDeltaZ,
+						   final double finalMaxDeltaZ,
+						   final String scaleMaxDeltaZString,
+						   final double minDistance,
+						   final double maxDistance,
+						   final boolean multiSem,
+						   final boolean useVisualization) {
 		this.n5Path = n5Path;
 		this.n5FieldPath = n5FieldPath;
 		this.inGroup = inGroup;
@@ -194,10 +239,86 @@ public class SparkSurfaceFit implements Callable<Void>{
 		this.maxDeltaZ = maxDeltaZ;
 		this.initMaxDeltaZ = initMaxDeltaZ;
 		this.finalMaxDeltaZ = finalMaxDeltaZ;
+		this.scaleMaxDeltaZString = scaleMaxDeltaZString;
 		this.minDistance = minDistance;
 		this.maxDistance = maxDistance;
 		this.multiSem = multiSem;
 		this.useVisualization = useVisualization;
+	}
+
+	/**
+	 * Parse the maximum slopes given for individual scale levels.
+	 *
+	 * @param scaleMaxDeltaZString comma separated scale:slope pairs, e.g. 6:0.3 or 6:0.3,5:0.2 (null or empty for none)
+	 * @param firstScaleIndex initial (coarsest) scale index of the fit
+	 * @param lastScaleIndex terminal (finest) scale index of the fit
+	 *
+	 * @return maximum slope by scale index, empty if none are given
+	 *
+	 * @throws IllegalArgumentException if a pair is malformed, a slope is not a positive number,
+	 *                                  a scale is listed twice or a scale is not one the fit processes
+	 */
+	public static Map<Integer, Double> parseScaleMaxDeltaZ(final String scaleMaxDeltaZString,
+														   final int firstScaleIndex,
+														   final int lastScaleIndex) {
+
+		final Map<Integer, Double> scaleMaxDeltaZ = new TreeMap<>();
+		if ((scaleMaxDeltaZString == null) || scaleMaxDeltaZString.trim().isEmpty())
+			return scaleMaxDeltaZ;
+
+		for (final String pair : scaleMaxDeltaZString.split(",")) {
+
+			final String[] scaleAndSlope = pair.split(":");
+			final int scaleIndex;
+			final double slope;
+			try {
+				if (scaleAndSlope.length != 2)
+					throw new NumberFormatException();
+				scaleIndex = Integer.parseInt(scaleAndSlope[0].trim());
+				slope = Double.parseDouble(scaleAndSlope[1].trim());
+			} catch (final NumberFormatException e) {
+				throw new IllegalArgumentException(
+						"cannot parse '" + pair + "' in per-scale slopes '" + scaleMaxDeltaZString +
+						"', expected comma separated scale:slope pairs, e.g. 6:0.3");
+			}
+
+			if (! (slope > 0) || Double.isInfinite(slope))
+				throw new IllegalArgumentException(
+						"slope for scale " + scaleIndex + " in per-scale slopes '" + scaleMaxDeltaZString +
+						"' must be a positive number");
+
+			if ((scaleIndex > firstScaleIndex) || (scaleIndex < lastScaleIndex))
+				throw new IllegalArgumentException(
+						"scale " + scaleIndex + " in per-scale slopes '" + scaleMaxDeltaZString +
+						"' is not processed, the fit runs from scale " + firstScaleIndex + " to scale " + lastScaleIndex);
+
+			if (scaleMaxDeltaZ.put(scaleIndex, slope) != null)
+				throw new IllegalArgumentException(
+						"scale " + scaleIndex + " is listed more than once in per-scale slopes '" + scaleMaxDeltaZString + "'");
+		}
+
+		return scaleMaxDeltaZ;
+	}
+
+	/**
+	 * @return the maximum slope of the surface in original pixels to use when processing the given scale level:
+	 *         the slope given for this scale level if there is one, otherwise initMaxDeltaZ for the first scale level,
+	 *         finalMaxDeltaZ for the last scale level and maxDeltaZ for all scale levels in between
+	 */
+	double getMaxDeltaZ(final int scaleIndex) {
+
+		if (scaleMaxDeltaZ == null)
+			scaleMaxDeltaZ = parseScaleMaxDeltaZ(scaleMaxDeltaZString, firstScaleIndex, lastScaleIndex);
+
+		final Double scaleSlope = scaleMaxDeltaZ.get(scaleIndex);
+		if (scaleSlope != null)
+			return scaleSlope;
+		else if (scaleIndex == firstScaleIndex)
+			return initMaxDeltaZ;
+		else if (scaleIndex == lastScaleIndex)
+			return finalMaxDeltaZ;
+		else
+			return maxDeltaZ;
 	}
 
 	/**
@@ -810,6 +931,39 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 
 	/**
+	 * Largest cost crop (padded block area times z-window, in voxels) that a single fit task should cut.
+	 * Each fit task cuts a graph with one node per voxel of this crop, so its memory and run time grow with it.
+	 * Measured on a multi-sem slab, a task with 1024x1024 blocks needed about 10 GB of heap for a z-padding of 13
+	 * (29 million voxels) and about 30 GB for a z-padding of 39 (87 million voxels).
+	 * The limit leaves 1024x1024 blocks with a z-padding of up to 27 as they are.
+	 */
+	static final long MAX_FIT_TASK_VOXELS = 64_000_000L;
+
+	/** fit blocks are not made smaller than this to limit the size of the fit tasks */
+	static final long MIN_FIT_BLOCK_SIZE = 64;
+
+	/**
+	 * @param blockSize 2D size of the blocks the fit tasks should process
+	 * @param blockPadding 2D padding of the blocks for processing
+	 * @param zPadding padding in z around the previous surface (the fit cuts 2 * zPadding layers)
+	 *
+	 * @return blockSize if the cost crop of a fit task stays within {@link #MAX_FIT_TASK_VOXELS},
+	 *         otherwise blockSize halved as often as needed (but not below {@link #MIN_FIT_BLOCK_SIZE})
+	 */
+	static long[] limitFitBlockSize(final long[] blockSize,
+									final long[] blockPadding,
+									final long zPadding) {
+
+		final long[] fitBlockSize = blockSize.clone();
+		while (((fitBlockSize[0] + 2 * blockPadding[0]) * (fitBlockSize[1] + 2 * blockPadding[1]) * 2 * zPadding > MAX_FIT_TASK_VOXELS) &&
+			   (Math.max(fitBlockSize[0], fitBlockSize[1]) > MIN_FIT_BLOCK_SIZE)) {
+			fitBlockSize[0] = Math.max(MIN_FIT_BLOCK_SIZE, fitBlockSize[0] / 2);
+			fitBlockSize[1] = Math.max(MIN_FIT_BLOCK_SIZE, fitBlockSize[1] / 2);
+		}
+		return fitBlockSize;
+	}
+
+	/**
 	 * Update the height field by splitting into blocks.
 	 *
 	 * @param n5CostPath n5 container for cost, input only
@@ -817,7 +971,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 * @param costDataset
 	 * @param heightFieldGroup input height field group
 	 * @param heightFieldGroupOutput output height field group
-	 * @param blockSizeOut 2D size of the output block
+	 * @param blockSizeOut 2D size of the output block, each fit task processes one block.
+	 *                     Smaller blocks are used if the z-window of this scale would make the tasks too large
+	 *                     (see {@link #limitFitBlockSize}).
 	 * @param blockPadding 2D padding of the output block for processing
 	 * @param multiSem different parameters depending on type of em scope
 	 *
@@ -838,9 +994,6 @@ public class SparkSurfaceFit implements Callable<Void>{
 
         final N5Reader n5Cost = N5Util.createN5Reader(n5CostPath);
         final N5Writer n5Field = N5Util.createN5Writer(n5FieldPath);
-
-		final int[] blockSizeOutInt = new int[blockSizeOut.length];
-		Arrays.setAll(blockSizeOutInt, i -> (int)blockSizeOut[i]);
 
 		final long[] dimensionsXZY = n5Cost.getAttribute(costDataset, "dimensions", long[].class);
 		if (dimensionsXZY == null) {
@@ -878,6 +1031,14 @@ public class SparkSurfaceFit implements Callable<Void>{
 		System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
 		System.out.println("max step size " + maxStepSize + ", z-padding with " + padding + "px");
 
+		final long[] fitBlockSize = limitFitBlockSize(blockSizeOut, blockPadding, padding);
+		if (! Arrays.equals(fitBlockSize, blockSizeOut))
+			System.out.println("fitting with " + fitBlockSize[0] + "x" + fitBlockSize[1] + " blocks instead of " +
+							   blockSizeOut[0] + "x" + blockSizeOut[1] + " blocks to limit the size of the fit tasks for this z-padding");
+
+		final int[] blockSizeOutInt = new int[fitBlockSize.length];
+		Arrays.setAll(blockSizeOutInt, i -> (int)fitBlockSize[i]);
+
 		N5RetryUtil.executeMetadataWriteWithRetry(() -> {
 			n5Field.createGroup(heightFieldGroupOutput);
 			n5Field.setAttribute(heightFieldGroupOutput, "downsamplingFactors", downsamplingFactors);
@@ -899,8 +1060,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 				Grid.create(
 						Arrays.copyOf(dimensions, 2),
 						new int[] {
-								(int)blockSizeOut[0],
-								(int)blockSizeOut[1]}));
+								blockSizeOutInt[0],
+								blockSizeOutInt[1]}));
 		final JavaRDD<double[][]> avgs =
 				grid.map(cell ->
 					processBlock(
@@ -1035,7 +1196,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final RandomAccessibleInterval<FloatType>[] heightFields = initHeightFields(
 					inpaintedCost,
 					mask,
-					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
+					(int)Math.max(1, Math.round(dzScale * getMaxDeltaZ(firstScaleIndex))),
 					(int)Math.ceil(minDistance / downsamplingFactors[2]),
 					Math.min((int)inpaintedCost.dimension(2) - 1, (int)Math.ceil(maxDistance / downsamplingFactors[2])),
 					2);
@@ -1123,7 +1284,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			System.out.println("scale: " + Arrays.toString(scale));
 			System.out.println("downsamplingFactors: " +Arrays.toString(downsamplingFactors));
 
-			final double maxDeltaZ = (s == lastScaleIndex ) ? this.finalMaxDeltaZ : this.maxDeltaZ;
+			final double maxDeltaZ = getMaxDeltaZ(s);
 
 			final ValuePair<RandomAccessibleInterval<FloatType>, RandomAccessibleInterval<FloatType>> updatedHeightFields = updateHeightFields(
 					inpaintedCost,
@@ -1299,7 +1460,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final RandomAccessibleInterval<FloatType>[] heightFields = initHeightFields(
 					inpaintedCost,
 					mask,
-					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
+					(int)Math.max(1, Math.round(dzScale * getMaxDeltaZ(firstScaleIndex))),
 					(int)Math.ceil(minDistance / downsamplingFactors[2]),
 					Math.min((int)inpaintedCost.dimension(2) - 1, (int)Math.ceil(maxDistance / downsamplingFactors[2])),
 					2);
@@ -1348,7 +1509,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final long[] blockSize = new long[] {128, 128};
 			final long[] blockPadding = new long[] {32, 32};
 
-			final double maxDeltaZ = (s == lastScaleIndex ) ? this.finalMaxDeltaZ : this.maxDeltaZ;
+			final double maxDeltaZ = getMaxDeltaZ(s);
 
 			updateHeightFields(
 					sc,
@@ -1503,7 +1664,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 		RandomAccessibleInterval<FloatType> minField;
 		RandomAccessibleInterval<FloatType> maxField;
 		{
-			System.out.println( "Processing scale: " + firstScaleIndex );
+			System.out.println( "Processing scale: " + firstScaleIndex + ", maxDeltaZ: " + getMaxDeltaZ(firstScaleIndex) );
 
             final N5Writer n5Writer = N5Util.createN5Writer(n5FieldPath);
 
@@ -1538,7 +1699,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final RandomAccessibleInterval<FloatType>[] heightFields = initHeightFields(
 					inpaintedCost,
 					mask,
-					(int)Math.max(1, Math.round(dzScale * initMaxDeltaZ)),
+					(int)Math.max(1, Math.round(dzScale * getMaxDeltaZ(firstScaleIndex))),
 					(int)Math.ceil(minDistance / downsamplingFactors[2]),
 					Math.min((int)inpaintedCost.dimension(2) - 1, (int)Math.ceil(maxDistance / downsamplingFactors[2])),
 					2);
@@ -1593,11 +1754,11 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
 
-			System.out.println( "Processing scale: " + s );
+			System.out.println( "Processing scale: " + s + ", maxDeltaZ: " + getMaxDeltaZ(s) );
 
 			final long[] blockPadding = new long[] {32, 32};
 
-			final double maxDeltaZ = (s == lastScaleIndex ) ? this.finalMaxDeltaZ : this.maxDeltaZ;
+			final double maxDeltaZ = getMaxDeltaZ(s);
 
 			updateHeightFields(
 					sc,

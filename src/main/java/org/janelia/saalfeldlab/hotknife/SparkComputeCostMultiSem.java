@@ -145,6 +145,9 @@ public class SparkComputeCostMultiSem {
 		@Option(name = "--finalMaxDeltaZ", usage = "maximum slope of the surface in original pixels (s0) when processing the last scale level (s1 usually, relative to previous deformtations of the surface), e.g. 0.25")
 		private double finalMaxDeltaZ = 0.25;
 
+		@Option(name = "--surfaceScaleMaxDeltaZ", usage = "maximum slope of the surface in original pixels (s0) for individual scale levels, as comma separated scale:slope pairs, e.g. 6:0.3 to use 0.3 only when processing s6.  A scale level listed here uses this slope instead of --surfaceMaxDeltaZ, --surfaceInitMaxDeltaZ or --finalMaxDeltaZ.")
+		private String surfaceScaleMaxDeltaZ = null;
+
 		@Option(name = "--surfaceMinDistance", usage = "minimum distance between the both surfaces, e.g. 15")
 		private double surfaceMinDistance = 15;
 
@@ -188,6 +191,9 @@ public class SparkComputeCostMultiSem {
 				for (int i = 0; i < costStepsStrings.length; i++) {
 					parseCSIntArray(costStepsStrings[i], costSteps[i]);
 				}
+
+				// fail here rather than after the cost has been computed if the per-scale slopes are not usable
+				SparkSurfaceFit.parseScaleMaxDeltaZ(surfaceScaleMaxDeltaZ, surfaceFirstScale, surfaceLastScale);
 
 				parsedSuccessfully = true;
 			} catch (final CmdLineException e) {
@@ -427,6 +433,7 @@ public class SparkComputeCostMultiSem {
                                                               options.surfaceMaxDeltaZ,
                                                               options.surfaceInitMaxDeltaZ,
                                                               options.finalMaxDeltaZ,
+                                                              options.surfaceScaleMaxDeltaZ,
                                                               options.surfaceMinDistance,
                                                               maxDeltaZ,
                                                               true, // no need to permute with multi-sem
