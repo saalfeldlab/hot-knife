@@ -67,6 +67,11 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 	protected abstract double costZ(double[] priors, double[] positions, double z);
 
 	@Override
+	public long padding(final int maxStepSize) {
+		return Math.max(minPadding, Math.max(maxStepSize + 2, maxStepSize * PADDING_STEPS + 1));
+	}
+
+	@Override
 	public <T extends RealType<T>> List<RandomAccessibleInterval<FloatType>> refine(
 			final RandomAccessibleInterval<T> cost,
 			final RandomAccessibleInterval<UnsignedByteType> mask,
@@ -74,13 +79,7 @@ public abstract class AbstractSurfaceFit implements SurfaceFit {
 			final double[] scale,
 			final int maxStepSize) {
 
-		return refine(
-				cost,
-				mask,
-				priors,
-				scale,
-				Math.max(minPadding, Math.max(maxStepSize + 2, maxStepSize * PADDING_STEPS + 1)),
-				maxStepSize);
+		return refine(cost, mask, priors, scale, padding(maxStepSize), maxStepSize);
 	}
 
 	/**

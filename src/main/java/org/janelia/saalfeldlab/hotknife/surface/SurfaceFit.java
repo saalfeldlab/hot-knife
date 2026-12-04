@@ -38,6 +38,13 @@ public interface SurfaceFit extends Serializable {
 			double zDownsampling);
 
 	/**
+	 * @param maxStepSize maximum change of a surface from one pixel to the next, in pixels of cost
+	 * @return half the depth of the band of cost that {@link #refine} cuts around each prior surface, in pixels
+	 *         of cost
+	 */
+	long padding(int maxStepSize);
+
+	/**
 	 * Fit in a band around given surfaces.
 	 *
 	 * @param cost one block of the cost volume, covering the full extent of dimension 2
