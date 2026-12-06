@@ -16,11 +16,12 @@ import bdv.viewer.ViewerPanel;
 import net.imglib2.Cursor;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealLocalizable;
-import net.imglib2.cache.Cache;
+import net.imglib2.cache.img.CachedCellImg;
 import net.imglib2.img.array.ArrayCursor;
 import net.imglib2.realtransform.ScaleAndTranslation;
 import net.imglib2.type.numeric.real.DoubleType;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.Intervals;
 import net.imglib2.view.IntervalView;
 import net.imglib2.view.Views;
 
@@ -30,7 +31,7 @@ import net.imglib2.view.Views;
  */
 public class HeightFieldBrushController extends AbstractHeightFieldBrushController {
 
-	protected final Cache< ?, ? > gradientCache;
+	protected final CachedCellImg< ?, ? > gradient;
 	double heightFieldMagnitude;
 
 	private final JPanel magnitudePanel;
@@ -39,13 +40,13 @@ public class HeightFieldBrushController extends AbstractHeightFieldBrushControll
 			final ViewerPanel viewer,
 			final RandomAccessibleInterval<FloatType> heightField,
 			final ScaleAndTranslation heightFieldTransform,
-			final Cache< ?, ? > gradientCache,
+			final CachedCellImg< ?, ? > gradient,
 			final double heightFieldMagnitude,
 			final InputTriggerConfig config) {
 
 		super(viewer, heightField, heightFieldTransform, config, new CircleOverlay(viewer, new int[] {5}, new Color[] {Color.WHITE}));
 
-		this.gradientCache = gradientCache;
+		this.gradient = gradient;
 		this.heightFieldMagnitude = heightFieldMagnitude;
 		this.magnitudePanel = buildMagnitudePanel();
 
@@ -71,11 +72,13 @@ public class HeightFieldBrushController extends AbstractHeightFieldBrushControll
 		@Override
 		protected void paint(final RealLocalizable coords)
 		{
+			final long[] min = new long[] {
+					Math.round(coords.getDoublePosition(0) - (brushMask.dimension(0) / 2)),
+					Math.round(coords.getDoublePosition(1) - (brushMask.dimension(1) / 2))};
+
 			final IntervalView<FloatType> heightFieldInterval = Views.offsetInterval(
 					zeroExtendedHeightField,
-					new long[] {
-							Math.round(coords.getDoublePosition(0) - (brushMask.dimension(0) / 2)),
-							Math.round(coords.getDoublePosition(1) - (brushMask.dimension(1) / 2))},
+					min,
 					new long[] {
 							brushMask.dimension(0),
 							brushMask.dimension(1)
@@ -89,8 +92,8 @@ public class HeightFieldBrushController extends AbstractHeightFieldBrushControll
 				v.setReal(maskCursor.next().getRealDouble() * getValue() * heightFieldMagnitude + v.getRealDouble());
 			}
 
-			if ( gradientCache != null )
-				gradientCache.invalidateAll();
+			// heightFieldInterval is zero-min
+			invalidateGradient( gradient, Intervals.translate( heightFieldInterval, min ) );
 		}
 	}
 

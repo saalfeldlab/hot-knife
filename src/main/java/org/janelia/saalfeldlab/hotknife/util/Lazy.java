@@ -50,6 +50,7 @@ import net.imglib2.type.numeric.integer.GenericLongType;
 import net.imglib2.type.numeric.integer.GenericShortType;
 import net.imglib2.type.numeric.real.DoubleType;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.IntervalIndexer;
 import net.imglib2.util.Intervals;
 
 /**
@@ -62,6 +63,44 @@ import net.imglib2.util.Intervals;
 public class Lazy {
 
 	private Lazy() {}
+
+	/**
+	 * Invalidate only those cells of a lazily computed image that overlap the given interval,
+	 * e.g. after the data they were computed from has changed there. All other cells stay cached.
+	 *
+	 * @param img
+	 * @param interval in pixel coordinates of img, may extend beyond img
+	 */
+	public static void invalidate(final CachedCellImg<?, ?> img, final Interval interval) {
+
+		final CellGrid grid = img.getCellGrid();
+		final int n = grid.numDimensions();
+		final long[] gridDimensions = grid.getGridDimensions();
+		final long[] min = new long[n];
+		final long[] max = new long[n];
+		for (int d = 0; d < n; ++d) {
+			if (interval.max(d) < 0 || interval.min(d) >= grid.imgDimension(d))
+				return;
+
+			min[d] = Math.max(0, interval.min(d)) / grid.cellDimension(d);
+			max[d] = Math.min(grid.imgDimension(d) - 1, interval.max(d)) / grid.cellDimension(d);
+		}
+
+		final Cache<Long, ?> cache = img.getCache();
+		final long[] position = min.clone();
+		while (true) {
+			cache.invalidate(IntervalIndexer.positionToIndex(position, gridDimensions));
+
+			int d = 0;
+			for (; d < n; ++d) {
+				if (++position[d] <= max[d])
+					break;
+				position[d] = min[d];
+			}
+			if (d == n)
+				break;
+		}
+	}
 
 	/**
 	 * Create a memory {@link CachedCellImg} with a cell {@link Cache}.
