@@ -229,7 +229,7 @@ SPARK_PROPS="${SPARK_PROPS},spark.dataproc.executor.disk.size=250g"
 # see https://cloud.google.com/dataproc-serverless/docs/concepts/versions/dataproc-serverless-versions
 SPARK_VERSION="1.1"
 
-OUTPUT_DIR="/Users/trautmane/Desktop/2026-11-msem/00-runs"
+OUTPUT_DIR="/Users/trautmane/Desktop/2026-12-msem/00-runs"
 STAGE="51_cost_hf"
 RUN_FILE="${OUTPUT_DIR}/run.$(date '+%Y%m%d').${STAGE}.txt"
 
