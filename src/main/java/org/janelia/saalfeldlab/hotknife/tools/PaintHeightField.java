@@ -72,7 +72,7 @@ import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealRandomAccess;
 import net.imglib2.RealRandomAccessible;
 import net.imglib2.algorithm.gauss3.Gauss3;
-import net.imglib2.cache.Cache;
+import net.imglib2.algorithm.util.Grids;
 import net.imglib2.cache.img.CachedCellImg;
 import net.imglib2.converter.Converters;
 import net.imglib2.img.array.ArrayImg;
@@ -102,7 +102,11 @@ import picocli.CommandLine.Option;
 @Command(name = "heightfield")
 public class PaintHeightField implements Callable<Void>{
 
-	private static int[] blockSize = new int[] {32, 32};
+	private static int[] gradientBlockSize = new int[] {32, 32};
+
+	// cells of the copy of the input gradient if it is too large for an ArrayImg, 4 MB each. With the block size of
+	// the height field (e.g. 4096x4096 = 64 MB) the copy needs ~50% more heap, G1 pads such large arrays to 96 MB
+	private static int[] gradientCopyBlockSize = new int[] {1024, 1024};
 
 	@Option(names = {"-i", "--n5Path"}, required = true, description = "N5 path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
 	private String n5Path = null;
@@ -274,8 +278,8 @@ public class PaintHeightField implements Callable<Void>{
 		final long numElements = heightFieldSource.dimension(0) * heightFieldSource.dimension(1);
 		final boolean useArrayImg = numElements <= Integer.MAX_VALUE;
 
-		final int[] blockSize = n5Field.getDatasetAttributes(fieldGroup).getBlockSize();
-		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Height field block size: " + Arrays.toString( blockSize ));
+		final int[] heightFieldBlockSize = n5Field.getDatasetAttributes(fieldGroup).getBlockSize();
+		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Height field block size: " + Arrays.toString( heightFieldBlockSize ));
 
 		final RandomAccessibleInterval<FloatType> heightField;
 		if (useArrayImg) {
@@ -283,7 +287,7 @@ public class PaintHeightField implements Callable<Void>{
 			heightField = new ArrayImgFactory<>(new FloatType()).create(heightFieldSource);
 		} else {
 			System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Using CellImg for height field (" + numElements + " elements, exceeds ArrayImg limit)");
-			heightField = new CellImgFactory<>(new FloatType(), blockSize).create(heightFieldSource);
+			heightField = new CellImgFactory<>(new FloatType(), heightFieldBlockSize).create(heightFieldSource);
 		}
 
 		// multithreaded copy, one task per height field block so that each block is fetched exactly once;
@@ -291,7 +295,7 @@ public class PaintHeightField implements Callable<Void>{
 		// N5 holds each block in flight twice (byte buffer + array) and small blocks would mean thousands of threads
 		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): Loading height field " + n5FieldPath + fieldGroup + " (" + loadThreads + " threads) ... " );
 		final ExecutorService service = Executors.newFixedThreadPool( loadThreads );
-		Util.copy(heightFieldSource, heightField, blockSize, service );
+		Util.copy(heightFieldSource, heightField, heightFieldBlockSize, service );
 		System.out.println("("+ new Date( System.currentTimeMillis() ) +"): done.");
 
 		//System.out.print("Loading MANUAL heightfield.");
@@ -346,8 +350,9 @@ public class PaintHeightField implements Callable<Void>{
 				new AbsoluteGradientCenter<>(
 						Views.extendBorder( heightField ) /*,
 						new double[] { 0.5, 0.5 }*/);
-		final RandomAccessibleInterval<FloatType> gradient = Lazy.process( new FinalInterval( heightField ), blockSize, new FloatType(), AccessFlags.setOf(), gradientOp);
-		final Cache< ?, ? > gradientCache = ((CachedCellImg< ?, ? >)gradient).getCache();
+		// NOTE: the gradient cells have to be small (and not e.g. the block size of the height field), every brush
+		// event invalidates the cells it touches and they are recomputed before the next frame can be shown
+		final CachedCellImg<FloatType, ?> gradient = Lazy.process( new FinalInterval( heightField ), gradientBlockSize, new FloatType(), AccessFlags.setOf(), gradientOp);
 
 		final RandomAccessibleInterval<FloatType> gradientCopy;
 		if ( useArrayImg )
@@ -358,8 +363,12 @@ public class PaintHeightField implements Callable<Void>{
 		}
 		else
 		{
-			// TODO: copy to cellimg
-			gradientCopy = gradient;
+			// too large for an ArrayImg: compute the gradients directly into a CellImg, one task per cell. This is
+			// deliberately not a copy of the lazy gradient, which would load (and softly cache) millions of its small cells
+			System.out.println("Computing input gradients (CellImg) ... ");
+			gradientCopy = new CellImgFactory<>(new FloatType(), gradientCopyBlockSize).create(heightField);
+			Grids.collectAllContainedIntervals(heightField.dimensionsAsLongArray(), gradientCopyBlockSize).parallelStream().forEach(
+					block -> gradientOp.accept(Views.interval(gradientCopy, block)));
 		}
 		service.shutdown();
 
@@ -417,7 +426,7 @@ public class PaintHeightField implements Callable<Void>{
 						new double[] {
 								downsamplingFactors[0],
 								downsamplingFactors[1]}),
-				gradientCache,
+				gradient, // just for invalidation
 				heightFieldMagnitude,
 				config);
 
@@ -428,7 +437,7 @@ public class PaintHeightField implements Callable<Void>{
 						new double[] {
 								downsamplingFactors[0],
 								downsamplingFactors[1]}),
-				gradientCache, // just for invalidation
+				gradient, // just for invalidation
 				config);
 
 		final HeightFieldWeightedSmoothController weightedSmoothController = new HeightFieldWeightedSmoothController(
@@ -440,7 +449,7 @@ public class PaintHeightField implements Callable<Void>{
 								downsamplingFactors[1]}),
 				gradientCopy,
 				bdvGradient,
-				gradientCache, // just for invalidation
+				gradient, // just for invalidation
 				config);
 
 		new HeightFieldKeyActions(

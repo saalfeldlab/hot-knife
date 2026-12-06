@@ -1,5 +1,6 @@
 package org.janelia.saalfeldlab.hotknife.tools;
 
+import org.janelia.saalfeldlab.hotknife.util.Lazy;
 import org.janelia.saalfeldlab.hotknife.util.Util;
 import org.scijava.ui.behaviour.Behaviour;
 import org.scijava.ui.behaviour.BehaviourMap;
@@ -10,10 +11,12 @@ import org.scijava.ui.behaviour.ScrollBehaviour;
 import org.scijava.ui.behaviour.io.InputTriggerConfig;
 
 import bdv.viewer.ViewerPanel;
+import net.imglib2.Interval;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealLocalizable;
 import net.imglib2.RealPoint;
+import net.imglib2.cache.img.CachedCellImg;
 import net.imglib2.img.array.ArrayImg;
 import net.imglib2.img.array.ArrayImgs;
 import net.imglib2.img.basictypeaccess.array.DoubleArray;
@@ -22,6 +25,7 @@ import net.imglib2.realtransform.AffineTransform3D;
 import net.imglib2.realtransform.ScaleAndTranslation;
 import net.imglib2.type.numeric.real.DoubleType;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.Intervals;
 import net.imglib2.view.Views;
 
 /**
@@ -64,6 +68,21 @@ public class AbstractHeightFieldBrushController {
 		Util.copy(gauss, Views.translate(brushMask, -radius, -radius));
 
 		return brushMask;
+	}
+
+	/**
+	 * Drop the cached gradient cells that overlap a modified part of the height field, they are recomputed
+	 * when they are drawn (or read) next. Do not invalidate the entire gradient: every brush event would then
+	 * force the recomputation of everything that is visible before the next frame can be shown.
+	 *
+	 * @param gradient the lazily computed gradient of the height field (can be null)
+	 * @param modified the interval of the height field that was changed
+	 */
+	protected static void invalidateGradient(final CachedCellImg<?, ?> gradient, final Interval modified) {
+
+		// the gradient of a pixel is computed from its direct neighbors
+		if (gradient != null)
+			Lazy.invalidate(gradient, Intervals.expand(modified, 1));
 	}
 
 	public BehaviourMap getBehaviourMap() {

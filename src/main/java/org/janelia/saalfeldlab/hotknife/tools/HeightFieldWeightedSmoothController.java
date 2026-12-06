@@ -17,7 +17,7 @@ import net.imglib2.Cursor;
 import net.imglib2.RandomAccessible;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.RealLocalizable;
-import net.imglib2.cache.Cache;
+import net.imglib2.cache.img.CachedCellImg;
 import net.imglib2.converter.Converter;
 import net.imglib2.converter.Converters;
 import net.imglib2.img.array.ArrayCursor;
@@ -44,7 +44,7 @@ public class HeightFieldWeightedSmoothController extends AbstractHeightFieldBrus
 	final protected RandomAccessible<FloatType> extendedInitialGradient;
 	final protected BdvStackSource< ? > bdvInitialGradient;
 
-	final protected Cache< ?, ? > gradientCache;
+	final protected CachedCellImg< ?, ? > gradient;
 
 	public HeightFieldWeightedSmoothController(
 			final ViewerPanel viewer,
@@ -52,7 +52,7 @@ public class HeightFieldWeightedSmoothController extends AbstractHeightFieldBrus
 			final ScaleAndTranslation heightFieldTransform,
 			final RandomAccessibleInterval<FloatType> initialGradient,
 			final BdvStackSource< ? > bdvInitialGradient,
-			final Cache< ?, ? > gradientCache,
+			final CachedCellImg< ?, ? > gradient,
 			final InputTriggerConfig config) {
 
 		super(viewer, heightField, heightFieldTransform, config, new CircleOverlay(viewer, new int[] {5, 2}, new Color[] {Color.RED, Color.BLUE}));
@@ -62,7 +62,7 @@ public class HeightFieldWeightedSmoothController extends AbstractHeightFieldBrus
 		this.patchWeight = new ArrayImgFactory<>(new FloatType()).create(brushMask);
 
 		this.bdvInitialGradient = bdvInitialGradient;
-		this.gradientCache = gradientCache;
+		this.gradient = gradient;
 		this.initialGradient = initialGradient;
 		this.extendedInitialGradient = Views.extendZero( initialGradient );
 
@@ -147,8 +147,7 @@ public class HeightFieldWeightedSmoothController extends AbstractHeightFieldBrus
 				v.setReal((b - a) * lambda + a);
 			}
 
-			if ( gradientCache != null )
-				gradientCache.invalidateAll();
+			invalidateGradient( gradient, heightFieldInterval );
 		}
 	}
 
