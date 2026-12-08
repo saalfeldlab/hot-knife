@@ -176,9 +176,6 @@ public class SparkComputeCostMultiSemBatch
                         "--surfaceN5Output", hfDataset,
                         "--surfaceBlockSize", "1024,1024",
                         "--surfaceOutputBlockSize", "4096,4096", // fit runs on 1024,1024 blocks, s1 is then copied into 4096,4096 blocks
-                        "--surfaceInitMaxDeltaZ", "0.1",
-                        "--surfaceMaxDeltaZ", "0.1",
-                        "--finalMaxDeltaZ", "0.1",
                         "--surfaceFirstScale", "4", // fit starts at s4
                         "--surfaceLastScale", "1",
                         "--maxDeltaZ", "0.1", // prevented the jumps of two pixels
