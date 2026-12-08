@@ -177,10 +177,10 @@ public class SparkComputeCostMultiSemBatch
                         "--surfaceBlockSize", "1024,1024",
                         "--surfaceOutputBlockSize", "4096,4096", // fit runs on 1024,1024 blocks, s1 is then copied into 4096,4096 blocks
 
-                        // try 12
+                        // try 13
                         "--surfaceFirstScale", "4", // fit starts at s4
                         "--surfaceLastScale", "1",
-                        "--maxDeltaZ", "0.2", // prevented the jumps of two pixels
+                        "--maxDeltaZ", "0.5", // prevented the jumps of two pixels
 
                         "--median",
                         "--smoothCost"
