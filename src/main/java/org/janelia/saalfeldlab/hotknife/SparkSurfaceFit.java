@@ -53,6 +53,7 @@ import net.imglib2.type.numeric.NumericType;
 import net.imglib2.type.numeric.RealType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
 import net.imglib2.type.numeric.real.FloatType;
+import net.imglib2.util.Intervals;
 import net.imglib2.view.IntervalView;
 import net.imglib2.view.Views;
 import picocli.CommandLine;
@@ -344,11 +345,12 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 
 	/**
-	 * Update the height fields for a block.
+	 * Fit the height fields for a block.
 	 *
 	 * @param fullCost the cost with the surface normal as dimension 2
-	 * @param priors the height fields to start from
-	 * @param scale size of a pixel of priors in pixels of cost, per dimension
+	 * @param priors the height fields to start from, or null to fit the block from scratch
+	 * @param scale size of a pixel of priors in pixels of cost, per dimension (without priors, the downsampling
+	 *              factors of the cost)
 	 * @param n5Field n5 container for the output height fields
 	 * @param heightFieldGroupOutput output height field group
 	 * @param blockMinOut 2D min coordinates of the output block
@@ -409,7 +411,9 @@ public class SparkSurfaceFit implements Callable<Void>{
 		// the mask needs all of the cost, so the cost is read by now
 		final long read = System.currentTimeMillis();
 
-		final List<RandomAccessibleInterval<FloatType>> fields = fit.refine(cost, mask, priors, scale, maxStepSize);
+		final List<RandomAccessibleInterval<FloatType>> fields = priors == null ?
+				fit.init(cost, mask, maxStepSize, scale[2]) :
+				fit.refine(cost, mask, priors, scale, maxStepSize);
 
 		final long fitted = System.currentTimeMillis();
 
@@ -435,7 +439,7 @@ public class SparkSurfaceFit implements Callable<Void>{
 
 			sums[i] = sumWeightedValues(
 					Views.flatIterable(fieldOut),
-					Views.flatIterable(mask));
+					Views.flatIterable(Views.interval(mask, cropInterval)));
 		}
 
 		System.out.println("block " + Arrays.toString(blockMinOut) + ": read and mask " + (read - start) +
@@ -479,13 +483,17 @@ public class SparkSurfaceFit implements Callable<Void>{
 	}
 
 	/**
-	 * Update the height fields by splitting into blocks. The containers, the cost and the prior height fields are
+	 * Fit the height fields by splitting into blocks. The containers, the cost and the prior height fields are
 	 * opened once per partition.
+	 * <p>
+	 * Without prior height fields, each block is fit from scratch over the full extent of the surface normal.
+	 * The blocks are fit independently, so they only agree at their borders where the cost within the padding
+	 * leaves no choice.
 	 *
 	 * @param n5CostPath n5 container for cost, input only
 	 * @param n5FieldPath n5 container for height fields, both in put and output
 	 * @param costDataset
-	 * @param heightFieldGroup input height field group
+	 * @param heightFieldGroup input height field group, or null to fit from scratch
 	 * @param heightFieldGroupOutput output height field group
 	 * @param blockSizeOut 2D size of the output block, each fit task processes one block. Smaller blocks are used
 	 *                     if the band of this scale would make the tasks too large (see {@link #limitFitBlockSize}).
@@ -527,7 +535,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 		final int maxStepSize = (int)Math.max(1, Math.round(dzScale * maxDeltaZ));
 
 		System.out.println( "dzScale " + dzScale + ", downsampling of heightfield " + net.imglib2.util.Util.printCoordinates( downsamplingFactors ));
-		final long padding = fit.padding(maxStepSize);
+		final boolean fromScratch = heightFieldGroup == null;
+		final long padding = fromScratch ? (dimensions[2] + 1) / 2 : fit.padding(maxStepSize);
 		System.out.println("max step size " + maxStepSize + ", z-padding with " + padding + "px");
 
 		final long[] fitBlockSize = limitFitBlockSize(blockSizeOut, blockPadding, padding);
@@ -538,12 +547,17 @@ public class SparkSurfaceFit implements Callable<Void>{
 		final int[] blockSizeOutInt = new int[fitBlockSize.length];
 		Arrays.setAll(blockSizeOutInt, i -> (int)fitBlockSize[i]);
 
-		final double[] downsamplingHeightField = n5Field.getAttribute(heightFieldGroup, "downsamplingFactors", double[].class);
-		final double[] scale = new double[] {
-				downsamplingHeightField[0] / downsamplingFactors[0],
-				downsamplingHeightField[1] / downsamplingFactors[1],
-				downsamplingHeightField[2] / downsamplingFactors[2]};
-		System.out.println("scale " + Arrays.toString(scale));
+		final double[] scale;
+		if (fromScratch) {
+			scale = downsamplingFactors;
+		} else {
+			final double[] downsamplingHeightField = n5Field.getAttribute(heightFieldGroup, "downsamplingFactors", double[].class);
+			scale = new double[] {
+					downsamplingHeightField[0] / downsamplingFactors[0],
+					downsamplingHeightField[1] / downsamplingFactors[1],
+					downsamplingHeightField[2] / downsamplingFactors[2]};
+			System.out.println("scale " + Arrays.toString(scale));
+		}
 
 		// a block needs the chunks of cost that it overlaps, over the full extent of the surface normal
 		final DatasetAttributes costAttributes = n5Cost.getDatasetAttributes(costDataset);
@@ -583,9 +597,10 @@ public class SparkSurfaceFit implements Callable<Void>{
 			final RandomAccessibleInterval<UnsignedByteType> cost = normalLast(
 					wrap(N5Utils.openWithBoundedSoftRefCache(n5CostLocal, costDataset, chunksPerBlock), costDataType),
 					normalAxis);
-			final List<HeightField> priors = new ArrayList<>();
-			for (final String name : names)
-				priors.add(HeightField.open(n5FieldLocal, heightFieldGroup + "/" + name));
+			final List<HeightField> priors = fromScratch ? null : new ArrayList<>();
+			if (!fromScratch)
+				for (final String name : names)
+					priors.add(HeightField.open(n5FieldLocal, heightFieldGroup + "/" + name));
 
 			final List<double[][]> sums = new ArrayList<>();
 			while (cells.hasNext()) {
@@ -677,7 +692,8 @@ public class SparkSurfaceFit implements Callable<Void>{
 	 *
 	 * @param sc spark context
 	 * @param blockSize 2D block size for the fit tasks and the stored height fields at each scale after the first
-	 *                  (the first scale is fit in one piece and stored with 1024,1024 blocks)
+	 *                  (the first scale is fit in one piece and stored with 1024,1024 blocks if its cost is not
+	 *                  larger than {@link #MAX_FIT_TASK_VOXELS}, otherwise it is fit from scratch in these blocks)
 	 * @param outputBlockSize 2D block size for the stored last scale height fields, or null to use blockSize.
 	 *                        The last scale is still fit on blockSize blocks into a temporary group and then
 	 *                        copied into outputBlockSize blocks, so larger output blocks do not make the fit
@@ -693,8 +709,16 @@ public class SparkSurfaceFit implements Callable<Void>{
 		final SurfaceFit fit = this.fit != null ? this.fit : defaultFit(minDistance, maxDistance, multiSem);
 		final int normalAxis = normalAxis(multiSem);
 
+		// a first scale that is too large for one graph cut is fit in blocks, each from scratch
+		final String firstScaleDataset = inGroup + "/s" + firstScaleIndex;
+		final long[] firstScaleDimensions;
+		try (final N5Reader n5 = N5Util.createN5Reader(n5Path)) {
+			firstScaleDimensions = n5.getDatasetAttributes(firstScaleDataset).getDimensions();
+		}
+		final boolean blockedInit = Intervals.numElements(firstScaleDimensions) > MAX_FIT_TASK_VOXELS;
+
 		final boolean reblockLastScale = (outputBlockSize != null) &&
-										 (lastScaleIndex < firstScaleIndex) &&
+										 ((lastScaleIndex < firstScaleIndex) || blockedInit) &&
 										 (! Arrays.equals(outputBlockSize, blockSize));
 		final String lastScaleGroup = outGroup + "/s" + lastScaleIndex;
 		final String lastScaleFitGroup = lastScaleGroup + "_fit";
@@ -703,19 +727,6 @@ public class SparkSurfaceFit implements Callable<Void>{
 		final int[] initBlockSize = ((outputBlockSize != null) && (lastScaleIndex == firstScaleIndex)) ?
 									new int[] {(int) outputBlockSize[0], (int) outputBlockSize[1]} :
 									new int[] {1024, 1024};
-
-		// initialize, as a job with one task so that the fit does not run on the driver
-		{ // scope to declare variables with duplicate names
-			System.out.println( "Processing scale: " + firstScaleIndex + ", maxDeltaZ: " + getMaxDeltaZ(firstScaleIndex) );
-
-			final String n5Path = this.n5Path;
-			final String n5FieldPath = this.n5FieldPath;
-			final String dataset = inGroup + "/s" + firstScaleIndex;
-			final String groupName = outGroup + "/s" + firstScaleIndex;
-			final double initMaxDeltaZ = getMaxDeltaZ(firstScaleIndex);
-			sc.parallelize(Collections.singletonList(0), 1).foreach(
-					i -> fitFromScratch(n5Path, n5FieldPath, dataset, groupName, initMaxDeltaZ, normalAxis, fit, initBlockSize));
-		}
 
 		if (reblockLastScale) {
 			// remove anything left by an earlier run that failed before it finished copying
@@ -726,12 +737,42 @@ public class SparkSurfaceFit implements Callable<Void>{
 			}
 		}
 
+		final long[] blockPadding = new long[] {32, 32};
+
+		// initialize
+		{ // scope to declare variables with duplicate names
+			System.out.println( "Processing scale: " + firstScaleIndex + ", maxDeltaZ: " + getMaxDeltaZ(firstScaleIndex) );
+
+			final String n5Path = this.n5Path;
+			final String n5FieldPath = this.n5FieldPath;
+			final String groupName = outGroup + "/s" + firstScaleIndex;
+			final double initMaxDeltaZ = getMaxDeltaZ(firstScaleIndex);
+			if (blockedInit) {
+				System.out.println(firstScaleDataset + " has more than " + MAX_FIT_TASK_VOXELS +
+								   " voxels, fitting it from scratch in blocks");
+				updateHeightFields(
+						sc,
+						n5Path,
+						n5FieldPath,
+						firstScaleDataset,
+						null,
+						((firstScaleIndex == lastScaleIndex) && reblockLastScale) ? lastScaleFitGroup : groupName,
+						blockSize,
+						blockPadding,
+						initMaxDeltaZ,
+						normalAxis,
+						fit);
+			} else {
+				// a job with one task so that the fit does not run on the driver
+				sc.parallelize(Collections.singletonList(0), 1).foreach(
+						i -> fitFromScratch(n5Path, n5FieldPath, firstScaleDataset, groupName, initMaxDeltaZ, normalAxis, fit, initBlockSize));
+			}
+		}
+
 		for (int s = firstScaleIndex - 1; s >= lastScaleIndex; --s) {
 
 			final double maxDeltaZ = getMaxDeltaZ(s);
 			System.out.println( "Processing scale: " + s + ", maxDeltaZ: " + maxDeltaZ );
-
-			final long[] blockPadding = new long[] {32, 32};
 
 			updateHeightFields(
 					sc,
