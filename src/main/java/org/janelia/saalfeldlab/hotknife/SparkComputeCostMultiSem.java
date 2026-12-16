@@ -27,6 +27,7 @@ import org.janelia.saalfeldlab.hotknife.surface.CostPyramid;
 import org.janelia.saalfeldlab.hotknife.surface.GradientCost;
 import org.janelia.saalfeldlab.hotknife.surface.HeightField;
 import org.janelia.saalfeldlab.hotknife.surface.SingleSurfaceFit;
+import org.janelia.saalfeldlab.hotknife.surface.SurfaceViewer;
 import org.janelia.saalfeldlab.hotknife.util.N5Path;
 import org.janelia.saalfeldlab.hotknife.util.N5RetryUtil;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
@@ -36,10 +37,9 @@ import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
 import org.kohsuke.args4j.Option;
 
+import static org.janelia.saalfeldlab.hotknife.surface.SurfaceViewer.show;
+
 import bdv.util.Bdv;
-import bdv.util.BdvFunctions;
-import bdv.util.BdvOptions;
-import bdv.util.BdvStackSource;
 import bdv.viewer.DisplayMode;
 import net.imglib2.RandomAccessibleInterval;
 import net.imglib2.position.FunctionRandomAccessible;
@@ -339,53 +339,16 @@ public class SparkComputeCostMultiSem {
 		show(bdv, cost, "Cost" + title, costTransform, false).setColor(new ARGBType(0x00ff00));
 		if (surface == null)
 			System.out.println("The cost of the tile is the same everywhere, there is no surface to fit.");
-		show(bdv, surface == null ? Views.interval(empty(), cost) : surfaceVoxels(surface, cost), "Surface" + title, costTransform, true)
-				.setColor(new ARGBType(0xff00ff));
+		// without a surface, an empty source keeps the numbers of the sources the same
+		if (surface == null)
+			show(bdv, Views.interval(empty(), cost), "Surface" + title, costTransform, true);
+		else
+			SurfaceViewer.showSurface(bdv, surface, cost.dimension(2), "Surface" + title, costTransform, 0xff00ff);
 		bdv.getBdvHandle().getViewerPanel().state().setDisplayMode(DisplayMode.FUSED);
-	}
-
-	private static BdvStackSource<UnsignedByteType> show(
-			final Bdv bdv,
-			final RandomAccessibleInterval<UnsignedByteType> img,
-			final String name,
-			final AffineTransform3D transform,
-			final boolean active) {
-
-		final BdvOptions bdvOptions = Bdv.options().sourceTransform(transform);
-		final BdvStackSource<UnsignedByteType> source = BdvFunctions.show(img, name, bdv == null ? bdvOptions : bdvOptions.addTo(bdv));
-		source.setDisplayRange(0, 255);
-		source.setActive(active);
-		return source;
 	}
 
 	private static FunctionRandomAccessible<UnsignedByteType> empty() {
 		return new FunctionRandomAccessible<>(3, (position, value) -> value.set(0), UnsignedByteType::new);
-	}
-
-	/**
-	 * @return a volume on the interval of cost that is 255 in the voxel of each column that the surface goes
-	 * through and 0 everywhere else
-	 */
-	private static RandomAccessibleInterval<UnsignedByteType> surfaceVoxels(
-			final RandomAccessibleInterval<FloatType> surface,
-			final RandomAccessibleInterval<UnsignedByteType> cost) {
-
-		// a copy, because the viewer reads from many threads
-		final int width = (int)cost.dimension(0);
-		final float[] heights = new float[width * (int)cost.dimension(1)];
-		int k = 0;
-		for (final FloatType height : Views.flatIterable(surface))
-			heights[k++] = height.get();
-
-		return Views.interval(
-				new FunctionRandomAccessible<>(
-						3,
-						(position, value) -> {
-							final float height = heights[position.getIntPosition(0) + width * position.getIntPosition(1)];
-							value.set(Math.round(height) == position.getIntPosition(2) ? 255 : 0);
-						},
-						UnsignedByteType::new),
-				cost);
 	}
 
 	/**
