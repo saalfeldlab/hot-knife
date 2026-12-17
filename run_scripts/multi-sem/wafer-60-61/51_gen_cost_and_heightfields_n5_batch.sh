@@ -4,6 +4,10 @@ set -e
 
 DEFAULT_BATCH_SIZE=10
 
+# about 21.5 minutes per r00 stack with 60 executors (2026-12-17), so 50 stacks take about 18 to 19 hours,
+# which leaves some room in the 24 hour batch ttl for slower stacks
+MAX_BATCH_SIZE=50
+
 usage() {
   echo "
 USAGE: $0 --num-exec <number> --wafer <wafer> --region <region> --serial <serial-num> [serial-num] ... [--batch-size <number>]
@@ -17,7 +21,7 @@ USAGE: $0 --num-exec <number> --wafer <wafer> --region <region> --serial <serial
                 commas, spaces, or new lines, e.g. EM_recon_pipeline/src/scripts/msem_60_61/google_cloud/pipeline/sofima/sofima_complete_20261113a.csv
                 (the wafer, region, and serial number of each stack are read from the file,
                 so --wafer, --region, and --serial are not used with it)
-  --batch-size  maximum number of stacks in each batch job (default: ${DEFAULT_BATCH_SIZE}), the stacks are split
+  --batch-size  maximum number of stacks in each batch job (default: ${DEFAULT_BATCH_SIZE}, maximum: ${MAX_BATCH_SIZE}), the stacks are split
                 into as many batch jobs as needed
 
 Examples:
@@ -27,18 +31,20 @@ Examples:
 
 Notes:
   - Dataproc dynamic allocation is disabled so that SparkComputeCostMultiSem works
-  - when running 9 concurrent jobs with 50 executors, 2 eventually failed with rateLimitExceeded errors
+  - when running 4 concurrent jobs with 60 executors, they failed with rateLimitExceeded errors,
+    so run one job at a time
 
-  - with 75 executors, w61 s101 and 102 r00 with 89 and 96 z-layers took  2 hours 54 minutes to complete
-  - with 60 executors, w61 s079         r00 with        82 z-layers took  1 hour  30 minutes to complete
-  - with 50 executors, w61 s093         r00 with        89 z-layers took  1 hour  21 minutes to complete
-  - with  6 executors, w61 s085         r00 with        89 z-layers took  8 hours 44 minutes to complete
-  - with  4 executors, w61 s079         r00 with        82 z-layers took 12 hours 40 minutes to complete
+  - with 60 executors (premium tier), w61 s070 to s079 r00 took 3 hours 35 minutes (2026-12-17):
+    17 to 26 minutes per stack (about 21.5 on average), roughly 7 minutes plus 4.4 minutes per 1000 cost tiles
+    (s074 with 2556 tiles took 18 minutes, s071 with 4002 tiles took 25 minutes)
+  - more executors do not help: each stage has at most 240 tasks (spark.default.parallelism),
+    which 60 executors with 4 cores already run at once
+  - a 30 stack job takes about 11 hours
 
   - the driver and executors use the premium compute tier (89 GB for each 4 core executor) because the s4 surface fit
     ran out of memory on the standard tier (26.8 GB) with 60 executors
-  - the stacks in a batch job are processed one after another, so keep --batch-size small enough
-    for each job to finish within the 24 hour batch ttl
+  - the stacks in a batch job are processed one after another, so --batch-size is limited to ${MAX_BATCH_SIZE}
+    for each job to finish within the 24 hour batch ttl (with 60 executors)
   - a batch job stops at the first stack that fails, the stacks after it are not started
     (rerun them in a new job after fixing the problem and removing the failed stack's cost and heightfields)
   - all of the batch jobs are submitted at once (you are asked to confirm when there is more than one)
@@ -118,8 +124,8 @@ if ! [[ ${NUM_EXECUTORS} =~ ^[0-9]+$ ]] || (( NUM_EXECUTORS < 2 || NUM_EXECUTORS
   exit 1
 fi
 
-if ! [[ ${BATCH_SIZE} =~ ^[0-9]+$ ]] || (( BATCH_SIZE < 1 )); then
-  echo "ERROR: --batch-size must be a positive integer (not '${BATCH_SIZE}')"
+if ! [[ ${BATCH_SIZE} =~ ^[0-9]+$ ]] || (( BATCH_SIZE < 1 || BATCH_SIZE > MAX_BATCH_SIZE )); then
+  echo "ERROR: --batch-size must be an integer between 1 and ${MAX_BATCH_SIZE} so that each job finishes within the 24 hour batch ttl (not '${BATCH_SIZE}')"
   exit 1
 fi
 
