@@ -35,8 +35,12 @@ Notes:
   - with  6 executors, w61 s085         r00 with        89 z-layers took  8 hours 44 minutes to complete
   - with  4 executors, w61 s079         r00 with        82 z-layers took 12 hours 40 minutes to complete
 
+  - the driver and executors use the premium compute tier (89 GB for each 4 core executor) because the s4 surface fit
+    ran out of memory on the standard tier (26.8 GB) with 60 executors
   - the stacks in a batch job are processed one after another, so keep --batch-size small enough
     for each job to finish within the 24 hour batch ttl
+  - a batch job stops at the first stack that fails, the stacks after it are not started
+    (rerun them in a new job after fixing the problem and removing the failed stack's cost and heightfields)
   - all of the batch jobs are submitted at once (you are asked to confirm when there is more than one)
 "
   exit 1
@@ -202,14 +206,22 @@ CLASS="org.janelia.saalfeldlab.hotknife.SparkComputeCostMultiSemBatch"
 GS_JAR_URL="gs://janelia-spark-test/library/hot-knife-0.0.7-SNAPSHOT.jar"
 
 #-----------------------------------------------------------
-SPARK_DRIVER_CORES=16
+# The driver only checks datasets, schedules jobs, and writes small N5 attributes.  It used to need 16 cores
+# for their memory when the first scale surface fit ran on the driver, but since hot-knife 4e537d43
+# (2026-11-28) that fit runs on the executors.
+SPARK_DRIVER_CORES=4
 SPARK_EXEC_CORES=4
 
-# For standard compute tier and spark runtime, total of spark.memory.offHeap.size,
-# spark.executor.memory and spark.executor.memoryOverhead must be between 1024mb and 7424mb per core.
+# The premium compute tier is used because the from scratch surface fit at the first scale (s4) runs out
+# of memory on the standard tier: on 2026-12-16, every stack of a 60 executor standard tier job failed
+# with OutOfMemoryError in graphcut.Graph when each executor ran 3 of the ~180 s4 fit tasks at once
+# (26.8 GB shared by 3 tasks).  The driver uses the same tier as the executors.
+#
+# For premium compute tier and spark runtime, total of spark.memory.offHeap.size,
+# spark.executor.memory and spark.executor.memoryOverhead must be between 1024mb and 24576mb per core.
 # Note that if not set, spark.executor.memoryOverhead defaults to 0.10 of spark.executor.memory.
-SINGLE_CORE_MB=6700 # leave room for spark.executor.memoryOverhead, 6700 + 670 = 7370 < 7424
-COMPUTE_TIER="standard"
+SINGLE_CORE_MB=22300 # leave room for spark.executor.memoryOverhead, 22300 + 2230 = 24530 < 24576
+COMPUTE_TIER="premium"
 DYNAMIC_ALLOCATION="spark.dynamicAllocation.enabled=false"
 
 SPARK_DRIVER_MEMORY_MB=$(( SPARK_DRIVER_CORES * SINGLE_CORE_MB ))
