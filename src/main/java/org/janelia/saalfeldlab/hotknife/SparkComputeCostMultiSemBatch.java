@@ -13,6 +13,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import org.apache.spark.SparkConf;
@@ -31,8 +32,13 @@ import static org.janelia.saalfeldlab.hotknife.util.Util.logMessage;
  * parameters for every slab. The datasets of a slab follow from its raw name, see {@link RawStack}.
  * <p>
  * {@code --parallelStacks} slabs are processed at the same time, each in its own thread on the driver that submits
- * one job after the other. The messages of the driver start with the raw name of the slab. A slab that fails is
- * logged and skipped. The batch then fails after all other slabs are done.
+ * one job after the other. The messages of the driver start with the raw name of the slab.
+ * <p>
+ * By default, the batch stops at the first slab that fails: slabs that have not started yet are skipped, slabs
+ * that are already running (with {@code --parallelStacks}) are finished, and then the batch fails. This keeps a
+ * problem that affects every slab (e.g. too little memory) from being repeated for all of them. With
+ * {@code --continueAfterFailure}, a slab that fails is logged and skipped, and the batch fails after all other
+ * slabs are done.
  */
 public class SparkComputeCostMultiSemBatch
 {
@@ -52,6 +58,10 @@ public class SparkComputeCostMultiSemBatch
         @Option(name = "--parallelStacks",
                 usage = "Number of datasets to process at the same time")
         private int parallelStacks = 1;
+
+        @Option(name = "--continueAfterFailure",
+                usage = "Process the remaining datasets after one fails instead of stopping")
+        private boolean continueAfterFailure = false;
 
         public BatchOptions(final String[] args) {
             final CmdLineParser parser = new CmdLineParser(this);
@@ -95,6 +105,8 @@ public class SparkComputeCostMultiSemBatch
         try (final JavaSparkContext sparkContext = new JavaSparkContext(conf)) {
 
             final List<String> failedStacks = Collections.synchronizedList(new ArrayList<>());
+            final List<String> skippedStacks = Collections.synchronizedList(new ArrayList<>());
+            final AtomicBoolean stop = new AtomicBoolean(false);
             final List<Callable<Void>> stacks = new ArrayList<>();
             for (int i = 0; i < rawStacks.size(); i++) {
 
@@ -103,10 +115,18 @@ public class SparkComputeCostMultiSemBatch
 
                 stacks.add(() -> {
                     logPrefix.set("[" + rawStack.getRawStack() + "] ");
+
+                    if (stop.get()) {
+                        skippedStacks.add(rawStack.getRawStack());
+                        logMessage(SparkComputeCostMultiSemBatch.class.getName(),
+                                   "skipping " + rawStack.getRawStack() + " because an earlier stack failed");
+                        return null;
+                    }
+
                     logMessage(SparkComputeCostMultiSemBatch.class.getName(),
                                "process " + rawStack.getRawStack() + " with args " + Arrays.toString(rawStackArgs));
 
-                    // a stack that fails is skipped, the others go on
+                    // a stack that fails stops the batch unless --continueAfterFailure is specified
                     try {
                         final SparkComputeCostMultiSem.Options stackOptions = new SparkComputeCostMultiSem.Options(rawStackArgs);
                         if (! stackOptions.parsedSuccessfully) {
@@ -115,10 +135,15 @@ public class SparkComputeCostMultiSemBatch
                         SparkComputeCostMultiSem.computeCostAndSurfaceFit(stackOptions, sparkContext);
                     } catch (final Exception e) {
                         failedStacks.add(rawStack.getRawStack());
+                        if (! batchOptions.continueAfterFailure) {
+                            stop.set(true);
+                        }
                         final StringWriter stackTrace = new StringWriter();
                         e.printStackTrace(new PrintWriter(stackTrace));
                         logMessage(SparkComputeCostMultiSemBatch.class.getName(),
-                                   "FAILED, skipping " + rawStack.getRawStack() + ": " + stackTrace);
+                                   "FAILED " + rawStack.getRawStack() +
+                                   (batchOptions.continueAfterFailure ? ", continuing" : ", stopping the batch") +
+                                   ": " + stackTrace);
                     }
                     return null;
                 });
@@ -130,8 +155,11 @@ public class SparkComputeCostMultiSemBatch
 
             logPrefix.remove();
             if (! failedStacks.isEmpty()) {
-                // the output of a failed stack is incomplete
-                final String message = failedStacks.size() + " of " + rawStacks.size() + " stacks FAILED: " + failedStacks;
+                // the output of a failed stack is incomplete, skipped stacks were not started
+                String message = failedStacks.size() + " of " + rawStacks.size() + " stacks FAILED: " + failedStacks;
+                if (! skippedStacks.isEmpty()) {
+                    message += ", " + skippedStacks.size() + " stacks were skipped (not started): " + skippedStacks;
+                }
                 logMessage(SparkComputeCostMultiSemBatch.class.getName(), message);
                 throw new IllegalStateException(message);
             }
