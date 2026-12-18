@@ -31,15 +31,16 @@ Examples:
 
 Notes:
   - Dataproc dynamic allocation is disabled so that SparkComputeCostMultiSem works
-  - when running 4 concurrent jobs with 60 executors, they failed with rateLimitExceeded errors,
-    so run one job at a time
+  - run at most 2 jobs at once: 4 concurrent jobs with 60 executors failed with rateLimitExceeded errors,
+    but 2 at a time ran all of w61 s080 to s199 r00 (2026-12-17 to 12-18) with no 429 errors and no slowdown
 
-  - with 60 executors (premium tier), w61 s070 to s079 r00 took 3 hours 35 minutes (2026-12-17):
-    17 to 26 minutes per stack (about 21.5 on average), roughly 7 minutes plus 4.4 minutes per 1000 cost tiles
+  - with 60 executors (premium tier), the 130 w61 s070 to s199 r00 stacks took 12 to 26 minutes each,
+    19.2 on average (41.7 job hours): about 20.5 minutes for s070 to s169 and 15 for s170 to s199,
+    roughly 7 minutes plus 4.4 minutes per 1000 cost tiles
     (s074 with 2556 tiles took 18 minutes, s071 with 4002 tiles took 25 minutes)
   - more executors do not help: each stage has at most 240 tasks (spark.default.parallelism),
     which 60 executors with 4 cores already run at once
-  - a 30 stack job takes about 11 hours
+  - a 30 stack job takes about 11 hours, the 50 stack job s080 to s129 took 17 hours 48 minutes
 
   - the driver and executors use the premium compute tier (89 GB for each 4 core executor) because the s4 surface fit
     ran out of memory on the standard tier (26.8 GB) with 60 executors
@@ -47,7 +48,8 @@ Notes:
     for each job to finish within the 24 hour batch ttl (with 60 executors)
   - a batch job stops at the first stack that fails, the stacks after it are not started
     (rerun them in a new job after fixing the problem and removing the failed stack's cost and heightfields)
-  - all of the batch jobs are submitted at once (you are asked to confirm when there is more than one)
+  - all of the batch jobs are submitted at once (you are asked to confirm when there is more than one),
+    so use a --batch-size that splits the stacks into no more than 2 jobs
 "
   exit 1
 }

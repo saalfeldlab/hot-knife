@@ -3,23 +3,24 @@
 Estimated time to run serial slabs 070 to 199 (130 r00 and 110 r01 stacks) through the per-stack
 hot-knife steps, `51_gen_cost_and_heightfields_n5_batch.sh` to `63_gen_face_batch.sh`, on Dataproc
 Serverless with a quota of about 3,000 cores.  Estimated 2026-11-18; the 51 numbers were updated
-2026-12-17 from the w61 s070 to s079 r00 run.
+2026-12-18 from the complete w61 s070 to s199 r00 run.
 
 ## Summary
 
 | Approach                                                          | Typical                  | Range      |
 |-------------------------------------------------------------------|--------------------------|------------|
-| **Stage by stage, 61 to 63 with 18 jobs at once**                 | **~132 h (5 days 12 h)** | 128 to 140 h |
-| Stage by stage, 61 to 63 with 8 jobs at once                      | ~211 h (8 days 19 h)     | 200 to 225 h |
-| Every step one job at a time                                      | ~1,210 h (about 50 days) |            |
-| Overlapped (61 to 63 alongside 51), not feasible, see below       | ~73 h                    |            |
+| **Stage by stage, 61 to 63 with 18 jobs at once**                 | **~96 h (4 days)**       | 94 to 103 h |
+| Stage by stage, 61 to 63 with 8 jobs at once                      | ~175 h (7 days 7 h)      | 166 to 188 h |
+| Every step one job at a time                                      | ~1,205 h (about 50 days) |            |
+| Overlapped (61 to 63 alongside 51), not feasible, see below       | ~77 h                    |            |
 
-51 runs as **one job at a time** (4 jobs at once failed with rateLimitExceeded), so it takes about
-68 h by itself while using only 244 of the 3,000 cores.  Running 61 to 63 jobs at the same time as
-51 would use the idle cores and save about 60 h, but concurrent jobs trigger the GCS 429 rate limit
-errors, so the steps run stage by stage.
+51 runs as **two jobs at a time** (2 at once was clean, 4 at once failed with rateLimitExceeded),
+so it takes about 32 h by itself while using only 488 of the 3,000 cores.  The r00 half of that is
+done: s070 to s199 r00 finished 2026-12-18.  Running 61 to 63 jobs at the same time as 51 would use
+the idle cores and save about 20 h, but more concurrent jobs risk the GCS 429 rate limit errors, so
+the steps run stage by stage.
 
-**The biggest unknown is how many 61 to 63 jobs can run at once.**  51 is only about 68 of the
+**The biggest unknown is how many 61 to 63 jobs can run at once.**  51 is only about 32 of the
 hours; the rest depends on 61 to 63 concurrency.  Before planning around these numbers, try 2, then
 4, then 8 jobs of 61 at once to find where the 429 errors start.  If they can only run one at a
 time, larger jobs (more executors each) are the only way to speed them up.
@@ -37,14 +38,14 @@ These are the stage times when each step runs by itself.
 
 | Step                            | Jobs at once (limit)          | Time per r00 stack                      | Job hours (r00 + r01) | Stage time |
 |---------------------------------|-------------------------------|-----------------------------------------|-----------------------|------------|
-| 51 cost and heightfields, 60 executors | 1 (rateLimitExceeded at 4: 244 cores per job) | 21.5 min (17 to 26 min, measured) | 68 | ~68 h (64 to 72 h) |
+| 51 cost and heightfields, 60 executors | 2 (rateLimitExceeded at 4: 244 cores per job) | 19.2 min (12 to 26 min, measured) | 63 | ~32 h (30 to 35 h) |
 | 61 flatten, 40 executors        | 18 (cores: 164 per job)       | 1 h 38 min                              | 284                   | ~16 h      |
 | 62 masked CLAHE, 40 executors   | 18 (cores)                    | 2 h 47 min                              | 484                   | ~27 h      |
 | 63 faces (both), 40 executors   | 18 (cores)                    | 2 h 9 min                               | 374                   | ~21 h      |
-| **Compute total**               |                               |                                         | **1,210**             | **~132 h** |
+| **Compute total**               |                               |                                         | **1,205**             | **~96 h**  |
 
 62 is the largest step (about 40% of the core hours), then 63.  At 40 executors, 61 to 63 together
-need about 187,000 core hours, compared with about 17,000 for 51 (on the premium tier, whose cores
+need about 187,000 core hours, compared with about 15,000 for 51 (on the premium tier, whose cores
 cost more than standard ones).
 
 | Optional step                   | Jobs at once                  | Time per stack                          | Stage time |
@@ -53,11 +54,12 @@ cost more than standard ones).
 
 ## Assumptions
 
-- **51 run times** were measured on 2026-12-17: w61 s070 to s079 r00 took 3 h 35 min in one job with
-  60 executors on the premium tier, 17 to 26 min per stack (21.5 min on average).  A stack takes
-  roughly 7 min plus 4.4 min per 1000 cost tiles (s074 with 2556 tiles took 18 min, s071 with 4002
-  tiles took 25 min), and about half of the time is the cost and half the surface fit.
-  130 r00 stacks at 21.5 min take about 47 h.
+- **51 r00 run times** were measured on 2026-12-17 and 12-18: all 130 w61 s070 to s199 r00 stacks
+  ran with 60 executors on the premium tier, 12 to 26 min per stack (19.2 min on average, 41.7 job
+  hours).  s070 to s169 averaged 20.5 min and s170 to s199 15 min.  A stack takes roughly 7 min plus
+  4.4 min per 1000 cost tiles (s074 with 2556 tiles took 18 min, s071 with 4002 tiles took 25 min),
+  and about half of the time is the cost and half the surface fit.  From the first stack starting to
+  the last finishing took 25 h 42 min (s070 to s079 alone first, then 2 jobs at a time).
 - **51 r01 stacks** are assumed to take 10 to 13 min each (about 21 h for 110 stacks).  That is the
   fixed ~7 min per stack plus the tile time scaled by 0.4, the ratio of the r01 and r00 pixel export
   times in the EM_recon_pipeline estimate.  There is no r01 timing yet.
@@ -76,9 +78,12 @@ cost more than standard ones).
 - **51 memory:** 51 needs the premium tier (89 GB for each 4 core executor).  On the standard tier
   (26.8 GB), the s4 surface fit ran out of memory with 60 executors.
 - **51 jobs at once:** 4 jobs with 60 executors at once failed with rateLimitExceeded errors (and
-  earlier, 2 of 9 jobs with 50 executors did).  2 jobs at once has not been tried.
+  earlier, 2 of 9 jobs with 50 executors did).  2 jobs at once worked: on 2026-12-17 and 12-18, two
+  jobs ran together for about 16 h in total with no 429 errors, only 3 lost tasks from transient GCS
+  503 and read timeout errors that Spark retried, and no slowdown (stacks took the same time with
+  or without the other job running).
 - **51 batch size:** a 30 stack r00 job takes about 11 h, which fits overnight and in the 24 h batch
-  TTL.  The 120 r00 stacks after s079 take 4 such jobs.  A job stops at the first stack that fails.
+  TTL.  The 50 stack s080 to s129 job took 17 h 48 min.  A job stops at the first stack that fails.
 - **61 to 63 jobs at once:** the cores allow 18 jobs of 164 cores.  It is not known whether they hit
   the same 429 rateLimitExceeded errors.  At 8 jobs at once, 61 to 63 take about 143 h instead of
   64 h, and one at a time about 1,140 h.
@@ -90,15 +95,15 @@ cost more than standard ones).
 
 ## Why Not Overlap the Steps
 
-Running sixteen 164-core jobs of 61 to 63 on the ~2,750 cores that 51 leaves idle would bring the
-total down to about 73 h, close to the 68 h that 51 takes by itself.  Concurrent jobs trigger GCS 429
-rate limit errors, though, so this is not an option unless the 429 errors are fixed (e.g. by finding
+Running fifteen 164-core jobs of 61 to 63 on the ~2,500 cores that two 51 jobs leave idle would
+bring the total down to about 77 h, set by 61 to 63 rather than the 32 h that 51 takes by itself.
+More than 2 concurrent 51 jobs triggered GCS 429 rate limit errors, though, so this is not an option unless the 429 errors are fixed (e.g. by finding
 which requests are rate limited and spreading or retrying them).
 
 ## Other Options Considered
 
-- **2 51 jobs at once.**  If this works without rateLimitExceeded errors, 51 takes about 34 h instead
-  of 68 h.  4 at once failed, so this is the most to try.
+- **3 51 jobs at once.**  2 at once was clean and 4 failed, so 3 might work, cutting the r01 stage
+  from about 11 h to about 7 h.  Not tried; the saving is small next to 61 to 63.
 - **More parallelism in one 51 job.**  Raising `spark.default.parallelism` (e.g. to 480 with 120
   executors) would let the cost step use more executors.  The s4 surface fit has only about 180
   tasks, so it would not speed up, and more executors writing at once may also hit the rate limit.
