@@ -28,7 +28,7 @@ import org.kohsuke.args4j.Option;
 
 /**
  * Exports a heightfield as a 3D uint8 "surface" volume that neuroglancer can display, so the surface
- * can be reviewed over the ic3d pixel export in any XZ or YZ view.
+ * can be reviewed over the pixel volume it was made from in any XZ or YZ view.
  * <br/>
  * For each x, y column, the heightfield's fractional z is drawn anti-aliased: {@link #SURFACE_VALUE} is split
  * linearly between the two voxels on either side of it (e.g. z 10.25 gives 191 at z 10 and 64 at z 11) and every
@@ -56,7 +56,7 @@ public class SparkExportHeightFieldSurfaceMultiSemBatch
 
         @Option(name = "--n5RootPath",
                 required = true,
-                usage = "N5 root path for the pixel export, heightfields, and output, e.g. gs://janelia-spark-test/hess_wafers_60_61_export")
+                usage = "N5 root path for the cost, heightfields, and output, e.g. gs://janelia-spark-test/hess_wafers_60_61_export")
         private String n5RootPath = null;
 
         @Option(name = "--raw",
@@ -135,12 +135,8 @@ public class SparkExportHeightFieldSurfaceMultiSemBatch
 
             try (final N5Reader n5 = N5Util.createN5Reader(n5RootPath)) {
 
-                final String pixelDataset = rawStack.getIC3DPixelDatasetS0();
-                Util.checkDatasetExistence(n5, pixelDataset, true);
                 Util.checkDatasetExistence(n5, fieldDataset, true);
                 Util.checkDatasetExistence(n5, surfaceGroup + "/s0", false);
-
-                this.depth = n5.getDatasetAttributes(pixelDataset).getDimensions()[2];
 
                 this.fieldFactors = Util.readRequiredAttribute(n5, fieldGroup, "downsamplingFactors", double[].class);
                 if (fieldFactors.length != 3) {
@@ -155,7 +151,44 @@ public class SparkExportHeightFieldSurfaceMultiSemBatch
                 }
                 this.fieldDimensions = fieldAttributes.getDimensions();
                 this.fieldBlockSize = fieldAttributes.getBlockSize();
+
+                this.depth = readDepth(n5, rawStack, options.fieldScale);
             }
+        }
+
+        /**
+         * The depth comes from the cost the heightfield was fit to because the cost has the size of the pixel volume
+         * it was computed from, which is not always the ic3d pixel export (e.g. it can be an aligned zarr volume).
+         * The ic3d pixel export is only used if the cost no longer exists.
+         *
+         * @return pixel s0 z size of the volume that the heightfield was made for.
+         */
+        private long readDepth(final N5Reader n5,
+                               final RawStack rawStack,
+                               final int fieldScale)
+                throws IOException {
+
+            String dataset = rawStack.getCostDataset() + "/s" + fieldScale;
+            double[] factors = fieldFactors;
+            if (! n5.exists(dataset)) {
+                dataset = rawStack.getIC3DPixelDatasetS0();
+                Util.checkDatasetExistence(n5, dataset, true);
+                factors = new double[] { 1, 1, 1 };
+            }
+
+            // x and y can differ by a voxel because of rounding when the pixel export is used
+            final long[] dimensions = n5.getDatasetAttributes(dataset).getDimensions();
+            for (int d = 0; d < 2; d++) {
+                final double expected = dimensions[d] * factors[d] / fieldFactors[d];
+                if (Math.abs(expected - fieldDimensions[d]) > 1) {
+                    throw new IOException(fieldDataset + " dimensions " + Arrays.toString(fieldDimensions) +
+                                          " do not match " + dataset + " dimensions " + Arrays.toString(dimensions) +
+                                          ", so they were not made from the same pixel volume");
+                }
+            }
+
+            logMessage("readDepth: using depth of " + dataset + " for " + fieldDataset);
+            return Math.round(dimensions[2] * factors[2]);
         }
 
         /** @return x, y, z size of the surface volume (heightfield x and y, pixel s0 z). */
