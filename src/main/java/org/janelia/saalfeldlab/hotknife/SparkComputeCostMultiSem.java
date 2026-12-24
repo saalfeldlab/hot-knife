@@ -31,6 +31,7 @@ import org.janelia.saalfeldlab.hotknife.surface.SurfaceViewer;
 import org.janelia.saalfeldlab.hotknife.util.N5Path;
 import org.janelia.saalfeldlab.hotknife.util.N5RetryUtil;
 import org.janelia.saalfeldlab.hotknife.util.N5Util;
+import org.janelia.saalfeldlab.n5.DatasetAttributes;
 import org.janelia.saalfeldlab.n5.N5Reader;
 import org.janelia.saalfeldlab.n5.N5Writer;
 import org.kohsuke.args4j.CmdLineException;
@@ -67,7 +68,7 @@ import net.imglib2.view.Views;
  * nothing and does not use Spark, but it needs a display, so run it locally or with X11 forwarding. The tile is
  * the one given by {@code --debugBlockX} and {@code --debugBlockY}, or the one in the middle of the volume if they
  * are omitted. The tile that contains the full resolution position (x, y) is
- * (x / (blockSize[0] * costSteps[0]), y / (blockSize[1] * costSteps[1])), with the block size of the raw dataset
+ * (x / (blockSize[0] * costSteps[0]), y / (blockSize[1] * costSteps[1])), with the block size of the cost
  * and the first cost steps.
  * <p>
  * The result is shown in BigDataViewer in the coordinates of the raw data, as sources that shift + their number
@@ -98,7 +99,7 @@ public class SparkComputeCostMultiSem {
 	@SuppressWarnings("DefaultAnnotationParam")
 	public static class Options extends AbstractOptions implements Serializable {
 
-		@Option(name = "--inputN5Path", required = true, usage = "input N5 path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
+		@Option(name = "--inputN5Path", required = true, usage = "input N5 or zarr (must end with .zarr) path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
 		private String n5Path = null;
 
 		@Option(name = "--outputN5Path", required = true, usage = "output N5 path, e.g. /nrs/flyem/data/tmp/Z0115-22.n5")
@@ -112,6 +113,18 @@ public class SparkComputeCostMultiSem {
 
 		@Option(name = "--maskN5Group", required = false, usage = "N5 dataset, e.g. /mask/Sec26")
 		private String maskDatasetName = null;
+
+		@Option(name = "--maskN5Path", usage = "N5 or zarr (must end with .zarr) path of the mask.  Omit if the mask is in --inputN5Path.")
+		private String maskN5Path = null;
+
+		private String getMaskN5Path() {
+			return maskN5Path == null ? n5Path : maskN5Path;
+		}
+
+		@Option(name = "--costBlockSize", usage = "block size of the cost, e.g. 1024,1024,96.  Omit to use the block size of the input.")
+		private String costBlockSizeString = null;
+
+		private int[] costBlockSize = null;
 
 		@Option(name = "--firstStepScaleNumber",
 				usage = "scale number for first cost step, e.g. 1 for s1")
@@ -197,6 +210,15 @@ public class SparkComputeCostMultiSem {
 								null);
 				}
 
+				if (costBlockSizeString != null) {
+					costBlockSize = new int[3];
+					if (!parseCSIntArray(costBlockSizeString, costBlockSize))
+						throw new CmdLineException(
+								parser,
+								"--costBlockSize must be three comma-separated integers, e.g. 1024,1024,96, not '" + costBlockSizeString + "'",
+								null);
+				}
+
 				// fail here rather than after the cost has been computed if the per-scale slopes are not usable
 				try {
 					SparkSurfaceFit.parseScaleMaxDeltaZ(scaleMaxDeltaZ, surfaceFirstScale, surfaceLastScale);
@@ -231,12 +253,14 @@ public class SparkComputeCostMultiSem {
 				costFunction(options),
 				options.n5Path,
 				options.inputDatasetName,
+				options.getMaskN5Path(),
 				options.maskDatasetName,
 				2, // the surface normal of multi-sem is z
 				options.outputN5Path,
 				options.costDatasetName,
 				options.firstStepScaleNumber,
-				options.costSteps);
+				options.costSteps,
+				options.costBlockSize);
 
 		logMessage("computeCost: exit");
 	}
@@ -294,27 +318,30 @@ public class SparkComputeCostMultiSem {
 
 		// what the first scale level is computed from
 		final String[] scale = CostPyramid.findScale(
-				options.n5Path, options.inputDatasetName, options.maskDatasetName, options.getCostSteps(0));
+				options.n5Path, options.inputDatasetName, options.getMaskN5Path(), options.maskDatasetName, options.getCostSteps(0));
 		final String rawDataset = scale == null ? options.inputDatasetName : scale[0];
 		final String maskDataset = scale == null ? options.maskDatasetName : scale[1];
 		final int[] costSteps = scale == null ? options.getCostSteps(0) : new int[] {1, 1, 1};
 
 		// the given tile or the one in the middle
 		final long[] gridCoord;
+		final int[] blockSize;
+		final long[] size;
+		try (final N5Reader n5 = N5Util.createN5OrZarrReader(options.n5Path)) {
+			final DatasetAttributes rawAttributes = n5.getDatasetAttributes(rawDataset);
+			blockSize = options.costBlockSize == null ? rawAttributes.getBlockSize() : options.costBlockSize;
+			size = rawAttributes.getDimensions();
+		}
 		if (options.debugBlockX != null && options.debugBlockY != null) {
 			gridCoord = new long[] {options.debugBlockX, options.debugBlockY};
 		} else {
-			try (final N5Reader n5 = N5Util.createN5Reader(options.n5Path)) {
-				final int[] blockSize = n5.getAttribute(rawDataset, "blockSize", int[].class);
-				final long[] size = n5.getAttribute(rawDataset, "dimensions", long[].class);
-				gridCoord = new long[]{
-						(long) Math.ceil((float) size[0] / costSteps[0] / blockSize[0]) / 2,
-						(long) Math.ceil((float) size[1] / costSteps[1] / blockSize[1]) / 2};
-			}
+			gridCoord = new long[]{
+					(long) Math.ceil((float) size[0] / costSteps[0] / blockSize[0]) / 2,
+					(long) Math.ceil((float) size[1] / costSteps[1] / blockSize[1]) / 2};
 		}
 
 		final ValuePair<RandomAccessibleInterval<UnsignedByteType>, RandomAccessibleInterval<UnsignedByteType>> tile =
-				CostPyramid.openTile(options.n5Path, rawDataset, maskDataset, 2, costSteps, gridCoord);
+				CostPyramid.openTile(options.n5Path, rawDataset, options.getMaskN5Path(), maskDataset, 2, costSteps, blockSize, gridCoord);
 		final RandomAccessibleInterval<UnsignedByteType> raw = tile.getA();
 		final RandomAccessibleInterval<UnsignedByteType> mask = tile.getB();
 

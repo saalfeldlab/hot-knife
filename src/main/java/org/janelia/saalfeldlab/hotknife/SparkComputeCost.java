@@ -167,11 +167,13 @@ public class SparkComputeCost {
 				options.n5Path,
 				options.inputDatasetName,
 				null,
+				null,
 				1,
 				options.outputN5Path,
 				options.costDatasetName,
 				options.firstStepScaleNumber,
-				options.costSteps);
+				options.costSteps,
+				null);
 		computeSurfaceFit(sparkContext, options);
 	}
 
